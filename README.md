@@ -1,6 +1,6 @@
 # One MCP Gateway
 
-[![tests](https://github.com/Aditya51002/MCP---Server/actions/workflows/test.yml/badge.svg)](https://github.com/Aditya51002/MCP---Server/actions/workflows/test.yml)
+[![tests](https://github.com/Aditya51002/MCP-Gateway/actions/workflows/test.yml/badge.svg)](https://github.com/Aditya51002/MCP-Gateway/actions/workflows/test.yml)
 
 One local MCP server that lets Claude read your GitHub issues, read and add Google Calendar events, and tell you which Claude skill or connector to add for your work.
 
@@ -34,8 +34,8 @@ You need git and **Python 3.11 or newer**. On Ubuntu and Debian, also run `sudo 
 macOS and Linux:
 
 ```bash
-git clone https://github.com/Aditya51002/MCP---Server.git
-cd MCP---Server
+git clone https://github.com/Aditya51002/MCP-Gateway.git
+cd MCP-Gateway
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 .venv/bin/python -m pytest
@@ -44,8 +44,8 @@ python3 -m venv .venv
 Windows (PowerShell; not tested by us):
 
 ```powershell
-git clone https://github.com/Aditya51002/MCP---Server.git
-cd MCP---Server
+git clone https://github.com/Aditya51002/MCP-Gateway.git
+cd MCP-Gateway
 py -m venv .venv
 .venv\Scripts\python -m pip install -e ".[dev]"
 .venv\Scripts\python -m pytest
@@ -63,7 +63,7 @@ The tests need no accounts or tokens. Keep the `-e`: the server reads `catalog.j
 
 The token goes in the Claude Desktop config in step 4. If an organization owns the repo, it may have to approve the token first.
 
-Also set `GITHUB_REPOS` to the same repos, for example `Aditya51002/MCP---Server` (separate several with commas). The gateway then refuses any other repo before it sends anything to GitHub. This matters because every fine-grained token can also read all public repos.
+Also set `GITHUB_REPOS` to the same repos, for example `Aditya51002/MCP-Gateway` (separate several with commas). The gateway then refuses any other repo before it sends anything to GitHub. This matters because every fine-grained token can also read all public repos.
 
 ### 3. Google sign-in
 
@@ -111,8 +111,8 @@ Claude Desktop runs on macOS and Windows, and on Ubuntu and Debian as a beta.
    {
      "mcpServers": {
        "one-mcp-gateway": {
-         "command": "/full/path/to/MCP---Server/.venv/bin/python",
-         "args": ["/full/path/to/MCP---Server/server.py"],
+         "command": "/full/path/to/MCP-Gateway/.venv/bin/python",
+         "args": ["/full/path/to/MCP-Gateway/server.py"],
          "env": {
            "GITHUB_TOKEN": "paste-your-token-here",
            "GITHUB_REPOS": "your-name/your-repo"
@@ -123,7 +123,7 @@ Claude Desktop runs on macOS and Windows, and on Ubuntu and Debian as a beta.
    ```
 
    - If the file already has `mcpServers`, add only the `"one-mcp-gateway": { ... }` part inside it.
-   - On Windows, use double backslashes: `"C:\\path\\to\\MCP---Server\\.venv\\Scripts\\python.exe"` and `"C:\\path\\to\\MCP---Server\\server.py"`.
+   - On Windows, use double backslashes: `"C:\\path\\to\\MCP-Gateway\\.venv\\Scripts\\python.exe"` and `"C:\\path\\to\\MCP-Gateway\\server.py"`.
    - Not using GitHub? Leave out the `env` part. Google needs nothing here.
    - The file now holds your token as plain text. Do not share or commit it.
 3. Quit Claude Desktop completely and open it again. Do this after every change to the file, including a new token.

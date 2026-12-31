@@ -16,7 +16,7 @@ def test_ci_installs_from_the_hash_checked_lock_file_which_covers_the_direct_dep
     assert "pip install --require-hashes -r requirements.lock" in wf
     lock = (ROOT / "requirements.lock").read_text()
     pinned = re.findall(r"^([A-Za-z0-9_.-]+)==", lock, re.M)
-    assert len(pinned) > 20 and lock.count("--hash=sha256:") >= len(pinned)  # every package carries a hash
+    assert len(pinned) > 20 and lock.count("--hash=sha256:") >= len(pinned)
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     direct = [re.split(r"[\[<>=!~ ]", d)[0].lower().replace("_", "-") for d in project["dependencies"] + project["optional-dependencies"]["dev"]]
     assert all(d in {p.lower().replace("_", "-") for p in pinned} for d in direct), direct

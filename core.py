@@ -17,16 +17,15 @@ import httpx2
 from pydantic import BaseModel, ValidationError
 
 TIMEOUT = 10.0
-RATE_LIMIT, RATE_WINDOW = 30, 60.0  # shortcut: counted in memory, resets on restart, upgrade when more than one user or process shares the server
+RATE_LIMIT, RATE_WINDOW = 30, 60.0  # in memory, resets on restart
 MAX_ITEMS = 20
-# shortcut: tiny stopword list, word matching only; upgrade to embeddings if search evals miss
+# common words to ignore
 STOP = {"the", "and", "for", "with", "from", "that", "this", "all", "my", "me", "to", "of", "a", "an", "in", "on", "is", "it"}
 
 
 class GatewayError(Exception):
     def __init__(self, code: str, message: str, retryable: bool = False, nothing_changed: bool = False):
         super().__init__(message)
-        # nothing_changed: the app definitely did not act, so even a write may be retried
         self.code, self.message, self.retryable, self.nothing_changed = code, message, retryable, nothing_changed
 
     def payload(self) -> dict:
@@ -34,12 +33,12 @@ class GatewayError(Exception):
 
 
 class Partial(list):
-    """A list the connector knows may be incomplete; the result is reported as truncated."""
+    """A list that may be incomplete."""
 
 
 @dataclass(frozen=True)
 class Action:
-    id: str  # "github.list_issues"
+    id: str
     kind: Literal["read", "write"]
     description: str
     input_model: type[BaseModel]
@@ -51,7 +50,7 @@ class Action:
 
 
 ACTIONS: dict[str, Action] = {}
-CONNECTORS: dict[str, tuple[Callable[[], str], str]] = {}  # app -> (status(), fix text)
+CONNECTORS: dict[str, tuple[Callable[[], str], str]] = {}
 _calls: deque[float] = deque()
 
 
@@ -60,10 +59,10 @@ def home() -> Path:
 
 
 def private_home() -> Path:
-    """The gateway's own folder (log, Google token), created or repaired so only the user can open it."""
+    """Create the data folder, readable only by the user."""
     d = home()
     d.mkdir(parents=True, exist_ok=True)
-    os.chmod(d, 0o700)  # also fixes a folder that already existed with looser rights
+    os.chmod(d, 0o700)
     return d
 
 
@@ -73,7 +72,6 @@ def register(app: str, actions: list[Action], status: Callable[[], str], fix: st
         ACTIONS[a.id] = a
 
 
-# ---- search -----------------------------------------------------------------
 def _words(text: str) -> set[str]:
     ws = re.findall(r"[a-z0-9]+", text.lower())
     return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in ws} - STOP
@@ -92,10 +90,10 @@ def search(query: str, app: str | None = None) -> list[dict]:
         if app and a.app != app.strip().lower():
             continue
         s = len(q & _words(a.id + " " + a.description))
-        if s and number and _takes_a_number(a):  # "issue 42" means one issue: it beats the action that lists many
+        if s and number and _takes_a_number(a):
             s += 1
         scored.append((s, a))
-    scored = sorted((s for s in scored if s[0]), key=lambda s: -s[0])  # stable: ties keep registry order
+    scored = sorted((s for s in scored if s[0]), key=lambda s: -s[0])
     return [
         {"id": a.id, "app": a.app, "kind": a.kind, "description": a.description,
          "input_schema": a.input_model.model_json_schema()}
@@ -111,23 +109,21 @@ def connections() -> list[dict]:
     return out
 
 
-# ---- setup finder -----------------------------------------------------------
 CATALOG: list[dict] = json.loads((Path(__file__).parent / "catalog.json").read_text())
 
 
 def find_setup(names: list[str] | None = None) -> dict:
-    if not names:  # the catalog without steps: the AI picks names, then asks for those
+    if not names:
         return {"items": [{k: i[k] for k in ("name", "type", "use_for")} for i in CATALOG]}
     if len(names) > 3:
         raise GatewayError("INVALID_INPUT", "Ask for at most 3 names at a time.")
     by_name = {i["name"].lower(): i for i in CATALOG}
     bad = [n for n in names if n.lower() not in by_name]
-    if bad:  # names are public catalog text, so listing the valid ones leaks nothing
+    if bad:
         raise GatewayError("UNKNOWN_SETUP_NAME", "Unknown name. Use these exact names: " + ", ".join(i["name"] for i in CATALOG) + ".")
     return {"items": [{k: i[k] for k in ("name", "type", "use_for", "steps")} for i in (by_name[n.lower()] for n in names)]}
 
 
-# ---- log --------------------------------------------------------------------
 _SCHEMA = """CREATE TABLE IF NOT EXISTS action_log (
   id INTEGER PRIMARY KEY,
   created_at TEXT NOT NULL,
@@ -141,7 +137,7 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS action_log (
 
 def _log(tool: str, action_id: str | None, code: str | None, started: float) -> None:
     try:
-        if custom := os.environ.get("ONE_MCP_DB"):  # a folder the user chose is theirs: do not change its rights
+        if custom := os.environ.get("ONE_MCP_DB"):
             path = Path(custom)
             path.parent.mkdir(parents=True, exist_ok=True)
         else:
@@ -153,21 +149,20 @@ def _log(tool: str, action_id: str | None, code: str | None, started: float) -> 
                 (datetime.now(timezone.utc).isoformat(), tool, action_id, "error" if code else "ok", code,
                  int((time.monotonic() - started) * 1000)),
             )
-    except (sqlite3.Error, OSError) as e:  # a broken log must not block the action; stdout is reserved for MCP
+    except (sqlite3.Error, OSError) as e:
         print(f"action log failed: {type(e).__name__}", file=sys.stderr)
 
 
-# ---- safety check + run -----------------------------------------------------
 async def run_action(kind: Literal["read", "write"], action_id: Any, raw: Any) -> dict:
     started = time.monotonic()
-    action = ACTIONS.get(action_id) if isinstance(action_id, str) else None  # unknown text is never logged
+    action = ACTIONS.get(action_id) if isinstance(action_id, str) else None  # don't log unknown ids
     code = None
     try:
         return await _run(kind, action, raw)
     except GatewayError as e:
         code = e.code
         raise
-    except Exception:  # e.g. a connector's status() crashed; keep the error format and the log honest
+    except Exception:
         code = "APP_ERROR"
         raise GatewayError("APP_ERROR", "The gateway hit an unexpected problem checking or running this action.", True)
     finally:
@@ -181,7 +176,7 @@ async def _run(kind: str, action: Action | None, raw: Any) -> dict:
         raise GatewayError("WRONG_TOOL", f"{action.id} is a {action.kind} action. Use run_{action.kind}_action instead.")
     try:
         args = action.input_model.model_validate(raw)
-    except ValidationError as e:  # name the fields only: error text would echo the input values
+    except ValidationError as e:  # field names only, not values
         fields = ", ".join(".".join(map(str, x["loc"])) or "input" for x in e.errors())
         raise GatewayError("INVALID_INPUT", f"Invalid input for {action.id}. Check: {fields}. find_actions shows the schema.")
     now = time.monotonic()
@@ -195,23 +190,23 @@ async def _run(kind: str, action: Action | None, raw: Any) -> dict:
         raise GatewayError("NOT_CONNECTED", f"{action.app} is {s.replace('_', ' ')}. {fix}")
 
     last: GatewayError | None = None
-    for _ in range(2 if kind == "read" else 1):  # a write is never retried
+    for _ in range(2 if kind == "read" else 1):  # never retry writes
         try:
             data = await asyncio.wait_for(action.run(args), TIMEOUT)
             last = None
             break
-        except (asyncio.TimeoutError, httpx2.TimeoutException):  # our own limit, or one a library raised
+        except (asyncio.TimeoutError, httpx2.TimeoutException):
             last = GatewayError("TIMEOUT", f"{action.app} did not answer in {TIMEOUT:g}s." + (" Try again later." if kind == "read" else ""), kind == "read")
-        except httpx2.TransportError:  # connection lost, reset or refused
+        except httpx2.TransportError:
             last = GatewayError("APP_ERROR", f"The connection to {action.app} was lost.", True)
         except GatewayError as e:
             last = e
-            if e.code != "APP_ERROR" or not e.retryable:  # only transient app failures are worth a second try
+            if e.code != "APP_ERROR" or not e.retryable:
                 break
-        except Exception:  # never forward exception text: it may hold a token or a raw reply
+        except Exception:  # may contain secrets
             last = GatewayError("APP_ERROR", f"{action.app} failed unexpectedly.", True)
     if last:
-        if kind == "write" and not last.nothing_changed:  # timeout, lost connection, 5xx: the call may have reached the app
+        if kind == "write" and not last.nothing_changed:
             last.retryable = False
             last.message += f" Check {action.app} to see if the change was made before trying again."
         raise last

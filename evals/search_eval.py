@@ -1,10 +1,7 @@
-"""Free search test: does core.search put the right action first? No AI model, no network.
+"""Score core.search on the test requests, averaged over many list orders.
 
-Ties in score are broken by list order, so one order is luck. Every number here is therefore averaged over
-many list orders (all 24 orders of the 4 real actions; 20 fixed-seed shuffles of the 86 mixed ones).
-
-  python -m evals.search_eval --set original              # print only (used while developing the search)
-  python -m evals.search_eval --set both --out FILE.json  # score and save; refuses to overwrite a file
+  python -m evals.search_eval --set original
+  python -m evals.search_eval --set both --out FILE.json
 """
 import argparse
 import itertools
@@ -22,7 +19,7 @@ from evals.fake_actions import fake_actions
 HERE = Path(__file__).parent
 ORIGINAL = json.loads((HERE / "requests.json").read_text())
 NEW = json.loads((HERE / "requests_new.json").read_text()) if (HERE / "requests_new.json").exists() else []
-REQUESTS = ORIGINAL  # the 30 requests other scripts have always meant by this name
+REQUESTS = ORIGINAL
 
 
 def _returned(actions: list, requests: list) -> list[list[str]]:
@@ -34,7 +31,7 @@ def _returned(actions: list, requests: list) -> list[list[str]]:
 
 
 def score(orders: list[list], requests: list) -> dict:
-    runs = [_returned(o, requests) for o in orders]  # runs[order][request] -> returned ids
+    runs = [_returned(o, requests) for o in orders]
     ans = [i for i, r in enumerate(requests) if r["expected_action"]]
     none = [i for i, r in enumerate(requests) if not r["expected_action"]]
 

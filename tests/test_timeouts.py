@@ -1,4 +1,4 @@
-"""Real sockets: a local server that is slow, silent or drops the connection. Mocks cannot show that httpx2's own 5s timeout is gone."""
+"""Timeout tests against a local server."""
 import asyncio
 import contextlib
 import json
@@ -56,7 +56,7 @@ def answer(method, path):
 def apps(monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN", "ghp_FAKE")
     calendar._save({"refresh_token": "rt", "client_id": "c", "client_secret": "s"})
-    monkeypatch.setattr(calendar, "_cache", {"token": "at", "exp": time.time() + 3600})  # no token refresh: only the API call is under test
+    monkeypatch.setattr(calendar, "_cache", {"token": "at", "exp": time.time() + 3600})
     core.register("github", github.ACTIONS, github.status, github.FIX)
     core.register("calendar", calendar.ACTIONS, calendar.status, calendar.FIX)
 
@@ -76,11 +76,11 @@ async def test_a_6_second_answer_is_not_cut_at_httpx2s_5_second_default(monkeypa
         t = time.monotonic()
         gh, cal = await asyncio.gather(core.run_action("read", "github.list_issues", LIST), core.run_action("read", "calendar.list_events", EVENTS))
         assert 5.9 < time.monotonic() - t < 9
-    assert gh["data"][0]["number"] == 1 and cal["data"] == [] and len(hits) == 2  # no retry was needed
+    assert gh["data"][0]["number"] == 1 and cal["data"] == [] and len(hits) == 2
 
 
 async def silent(method, path, reader, writer):
-    await reader.read()  # never answers; ends when the client gives up
+    await reader.read()
 
 
 async def test_silence_past_core_timeout_is_a_timeout_read_twice_write_once(monkeypatch):
@@ -101,7 +101,7 @@ async def test_silence_past_core_timeout_is_a_timeout_read_twice_write_once(monk
 
 async def test_a_lost_connection_is_an_error_and_a_write_says_to_check_the_app(monkeypatch):
     async def hang_up(method, path, reader, writer):
-        pass  # closes without answering
+        pass
     async with local(hang_up) as (base, hits):
         point_at(monkeypatch, base)
         with pytest.raises(GatewayError) as e:
@@ -125,7 +125,7 @@ async def test_a_write_that_gets_a_5xx_says_to_check_the_app_but_a_clear_refusal
         with pytest.raises(GatewayError) as e:
             await core.run_action("write", "calendar.create_event", CREATE)
         assert e.value.retryable is False and "Check calendar to see if the change was made before trying again" in e.value.message and len(hits) == 1
-        status[0] = b"403 Forbidden"  # Google said no: nothing was created, so no need to go and look
+        status[0] = b"403 Forbidden"
         with pytest.raises(GatewayError) as e:
             await core.run_action("write", "calendar.create_event", CREATE)
         assert e.value.code == "APP_ERROR" and "Check calendar to see" not in e.value.message and e.value.retryable is False

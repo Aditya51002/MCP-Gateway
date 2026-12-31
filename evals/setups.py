@@ -1,8 +1,4 @@
-"""The two tool setups the AI test compares. Both use the same 4 real + ~82 fake actions.
-
-A = the gateway: 5 tools (find_actions, run_read_action, run_write_action, list_connections, find_setup).
-B = one tool per action (86 tools), the usual way to expose an app.
-"""
+"""Tool setups for the AI test: A = the five gateway tools, B = one tool per action."""
 import asyncio
 
 from mcp import Client
@@ -21,7 +17,7 @@ def all_actions() -> list:
 
 
 def tools_a() -> list[dict]:
-    from server import mcp  # importing server registers the real connectors
+    from server import mcp
 
     async def get():
         async with Client(mcp) as c:
@@ -35,5 +31,5 @@ def tools_b() -> list[dict]:
 
 
 def search_registry() -> None:
-    """Make setup A's find_actions search the same 86 actions that setup B lists."""
+    """Use the same 86 actions as setup B."""
     core.ACTIONS = {a.id: a for a in all_actions()}

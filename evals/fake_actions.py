@@ -1,11 +1,6 @@
-"""About 80 invented actions that pad the real 4, so the eval is not a 4-item toy.
+"""Fake actions for the evals. None of them is a correct answer to a test request.
 
-Rules (agreed with the owner): none of them may be a correct answer to any of the 30 requests.
-So: no sending email, no posting to chat, no creating issues, no deleting events, no merging pull
-requests, no other issue trackers, no other calendars, no free/busy and no quick-add for the
-real calendar. Some are deliberately close (commits, pull requests, calendar settings, ...).
-
-Field spec: "name" is a text field, "name#" a whole number, "name?" optional.
+Fields: "name" is text, "name#" is a whole number, "name?" is optional.
 """
 from pydantic import create_model
 
@@ -13,7 +8,7 @@ from core import Action
 
 # (id, kind, description, fields)
 FAKE = [
-    # GitHub, close to the real issue actions but not the same thing
+    # GitHub
     ("github.list_commits", "read", "List the latest commits of a GitHub repository branch.", "owner repo branch?"),
     ("github.get_commit", "read", "Get one GitHub commit by its SHA, with the changed files.", "owner repo sha"),
     ("github.list_pull_requests", "read", "List pull requests of a GitHub repository (open, closed or all).", "owner repo state?"),
@@ -30,13 +25,13 @@ FAKE = [
     ("github.create_pull_request", "write", "Open a new pull request from one branch into another.", "owner repo title head base"),
     ("github.create_branch", "write", "Create a new branch in a GitHub repository.", "owner repo name from_branch"),
     ("github.star_repository", "write", "Star a GitHub repository for the signed-in user.", "owner repo"),
-    # Calendar, close to the real calendar actions but not the same thing
+    # Calendar
     ("calendar.list_calendars", "read", "List the calendars the user can see, such as personal and shared ones.", ""),
     ("calendar.get_event", "read", "Get one calendar event by its id, with attendees and description.", "event_id"),
     ("calendar.update_event", "write", "Change the title, time or description of an existing calendar event.", "event_id title? start? end?"),
     ("calendar.get_settings", "read", "Get calendar settings such as the default time zone and week start day.", ""),
     ("calendar.list_access_rules", "read", "List who the calendar is shared with and how much they can see.", ""),
-    # Gmail (reading only: nothing that sends)
+    # Gmail
     ("gmail.list_labels", "read", "List the labels of the user's mailbox.", ""),
     ("gmail.search_messages", "read", "Search the user's email by words, sender or date.", "query"),
     ("gmail.get_message", "read", "Read one email message by id.", "message_id"),
@@ -52,7 +47,7 @@ FAKE = [
     ("drive.list_shared_drives", "read", "List the shared drives the user belongs to.", ""),
     ("drive.create_folder", "write", "Create a new folder in Google Drive.", "name parent_id?"),
     ("drive.share_file", "write", "Share a Drive file with a person by email address.", "file_id email role"),
-    # Google Sheets, Docs, Slides
+    # Sheets, Docs, Slides
     ("sheets.get_spreadsheet", "read", "Get the sheet names and size of a Google spreadsheet.", "spreadsheet_id"),
     ("sheets.read_range", "read", "Read the cells of a range such as A1:D20 from a spreadsheet.", "spreadsheet_id range"),
     ("sheets.append_rows", "write", "Add rows to the end of a spreadsheet sheet.", "spreadsheet_id sheet values"),
@@ -62,7 +57,7 @@ FAKE = [
     ("docs.list_comments", "read", "List the comments left on a Google Doc.", "document_id"),
     ("slides.get_presentation", "read", "Get the slide titles and speaker notes of a Google Slides deck.", "presentation_id"),
     ("slides.create_presentation", "write", "Create a new empty Google Slides deck.", "title"),
-    # Slack (reading and reacting only: nothing that posts a message)
+    # Slack
     ("slack.list_channels", "read", "List the Slack channels the user can see.", ""),
     ("slack.get_channel_history", "read", "Read the latest messages of a Slack channel.", "channel limit#?"),
     ("slack.list_users", "read", "List the people in the Slack workspace.", ""),
@@ -70,7 +65,7 @@ FAKE = [
     ("slack.search_messages", "read", "Search Slack messages by words.", "query"),
     ("slack.add_reaction", "write", "Add an emoji reaction to an existing Slack message.", "channel timestamp emoji"),
     ("slack.set_status", "write", "Set the signed-in user's Slack status text and emoji.", "text emoji?"),
-    # HubSpot and Zoho CRM
+    # HubSpot, Zoho CRM
     ("hubspot.list_contacts", "read", "List contacts in HubSpot CRM.", "limit#?"),
     ("hubspot.get_contact", "read", "Get one HubSpot contact by id or email.", "contact"),
     ("hubspot.list_companies", "read", "List companies in HubSpot CRM.", "limit#?"),
@@ -87,7 +82,7 @@ FAKE = [
     ("stripe.list_invoices", "read", "List invoices in Stripe, paid or unpaid.", "status?"),
     ("stripe.get_invoice", "read", "Get one Stripe invoice by id.", "invoice_id"),
     ("stripe.list_payouts", "read", "List payouts from Stripe to the bank account.", ""),
-    # Address book, weather, maps, time, files, web
+    # Other
     ("contacts.list_contacts", "read", "List people in the user's personal address book.", ""),
     ("contacts.search_contacts", "read", "Find a person in the address book by name.", "name"),
     ("contacts.get_contact", "read", "Get the phone number and email of one address book entry.", "contact_id"),

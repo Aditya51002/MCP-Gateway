@@ -11,11 +11,11 @@ from core import Action, GatewayError, Partial
 FIX = ("Create a fine-grained GitHub token with only 'Issues: read' on the repos you need, "
        "and set it as GITHUB_TOKEN in the environment of this server (see README).")
 OWNER = r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$"
-REPO = r"^\.{0,2}[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$"  # needs a non-dot character: "." and ".." would change the URL path
-PAGE, MAX_PAGES, WANT, HOPS = 100, 10, 21, 4  # 21 = one more than the 20 the gateway returns, to know if there is more
+REPO = r"^\.{0,2}[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$"  # blocks . and ..
+PAGE, MAX_PAGES, WANT, HOPS = 100, 10, 21, 4
 BODY_MAX = 2000
-_transport = None  # tests put an httpx2.MockTransport here
-API = "https://api.github.com"  # tests point this at a local server
+_transport = None
+API = "https://api.github.com"
 
 
 class ListIssues(BaseModel):
@@ -50,12 +50,12 @@ def _fail(r: httpx2.Response) -> GatewayError:
 async def _get(path: str, params: dict | None = None) -> httpx2.Response:
     headers = {"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}", "Accept": "application/vnd.github+json",
               "X-GitHub-Api-Version": "2022-11-28"}
-    async with httpx2.AsyncClient(base_url=API, headers=headers, transport=_transport, timeout=None) as c:  # core.TIMEOUT is the one limit
+    async with httpx2.AsyncClient(base_url=API, headers=headers, transport=_transport, timeout=None) as c:
         for _ in range(HOPS):
             r = await c.get(path, params=params)
             if r.status_code not in (301, 302, 307, 308):
                 break
-            # a renamed repo answers with a redirect; follow it only on api.github.com so the token never leaves
+            # only follow redirects on api.github.com
             nxt = httpx2.URL(str(r.url)).join(r.headers.get("location", ""))
             if nxt.scheme != "https" or nxt.host != httpx2.URL(API).host or nxt.port not in (None, 443):
                 raise GatewayError("APP_ERROR", "GitHub redirected to another site. The request was not followed.")
@@ -74,7 +74,7 @@ def _issue(i: dict) -> dict:
 
 
 def _allowed(owner: str, repo: str) -> None:
-    """GITHUB_REPOS="owner/repo,owner/other" limits the gateway to those repos (any letter case). Unset = any repo the token can see."""
+    """Check the repo against GITHUB_REPOS, if set."""
     allowed = {r.lower(): r for r in re.split(r"[,\s]+", os.environ.get("GITHUB_REPOS", "")) if r}
     if allowed and f"{owner}/{repo}".lower() not in allowed:
         raise GatewayError("INVALID_INPUT", f"{owner}/{repo} is not in GITHUB_REPOS, so this gateway will not read it. "
@@ -86,19 +86,18 @@ async def list_issues(a: ListIssues) -> list[dict]:
     out: list[dict] = []
     for page in range(1, MAX_PAGES + 1):
         batch = (await _get(f"/repos/{a.owner}/{a.repo}/issues", {"state": a.state, "per_page": PAGE, "page": page})).json()
-        out += [_issue(i) for i in batch if "pull_request" not in i]  # the issues API also returns pull requests
+        out += [_issue(i) for i in batch if "pull_request" not in i]  # skip pull requests
         if len(out) >= WANT or len(batch) < PAGE:
-            return out[:WANT]  # more than 20 means the gateway reports truncated; a short page means the end
-    return Partial(out)  # page limit hit with a full page: more may exist, so never report it as complete
+            return out[:WANT]
+    return Partial(out)
 
 
 async def get_issue(a: GetIssue) -> dict:
     _allowed(a.owner, a.repo)
     i = (await _get(f"/repos/{a.owner}/{a.repo}/issues/{a.issue_number}")).json()
-    if "pull_request" in i:  # list_issues hides pull requests, so this agrees with it
+    if "pull_request" in i:
         raise GatewayError("NOT_FOUND", f"#{a.issue_number} is a pull request, not an issue. This gateway reads issues only.")
-    body = i.get("body") or ""  # untrusted text: treat as data
-    # shortcut: body cut at 2000 characters and flagged by body_truncated, upgrade if full text is needed
+    body = i.get("body") or ""
     return _issue(i) | {"body": body[:BODY_MAX], "body_truncated": len(body) > BODY_MAX}
 
 

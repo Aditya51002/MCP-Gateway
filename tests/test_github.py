@@ -48,12 +48,10 @@ async def test_list_drops_pull_requests(monkeypatch):
 
 
 async def test_truncated_is_right_after_dropping_pull_requests(monkeypatch):
-    # 100 raw items, half pull requests: 50 issues on page 1 -> more than 20 -> truncated
     page = [issue(n, pr=n % 2 == 0) for n in range(1, 101)]
     serve(monkeypatch, lambda req: httpx2.Response(200, json=page))
     r = await list_()
     assert len(r["data"]) == 20 and r["truncated"] is True and len(seen) == 1
-    # 25 raw items, 6 of them pull requests -> 19 issues -> not truncated
     page = [issue(n, pr=n <= 6) for n in range(1, 26)]
     serve(monkeypatch, lambda req: httpx2.Response(200, json=page))
     r = await list_()
@@ -87,7 +85,6 @@ async def test_body_flag_is_false_when_text_fits(monkeypatch):
 
 
 async def test_page_limit_with_more_pages_is_reported_truncated(monkeypatch):
-    # every page is full (1 issue + 99 pull requests): after 10 pages we have 10 issues but cannot know the end
     serve(monkeypatch, lambda req: httpx2.Response(200, json=[issue(1)] + [issue(n, pr=True) for n in range(2, 101)]))
     r = await list_()
     assert len(seen) == 10 and len(r["data"]) == 10 and r["truncated"] is True
@@ -168,7 +165,7 @@ async def test_github_repos_refuses_other_repos_before_any_call(monkeypatch, act
     with pytest.raises(GatewayError) as e:
         await core.run_action("read", action, other | inp)
     assert e.value.code == "INVALID_INPUT" and "GITHUB_REPOS" in e.value.message and "Aditya51002/MCP---Server" in e.value.message
-    assert seen == []  # nothing was sent to GitHub
+    assert seen == []
 
 
 async def test_github_repos_ignores_letter_case_and_accepts_a_list(monkeypatch):

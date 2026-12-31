@@ -17,7 +17,6 @@ def test_tie_aware_eval_runs_and_its_numbers_are_consistent():
 
 
 def test_ties_depend_on_list_order_so_scores_are_averaged():
-    # a single order is luck: the same request is right in some orders and wrong in others
     s = search_eval.evaluate(search_eval.ORIGINAL)["real_only_4_actions"]
     r08 = next(r for r in s["per_request"] if r["id"] == "r08")
     assert 0 < r08["first_rate"] < 1 or s["answerable"]["right_action_first"]["min"] < s["answerable"]["right_action_first"]["max"]

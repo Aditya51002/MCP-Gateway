@@ -1,4 +1,4 @@
-"""Estimate (never spend) what the paid AI test costs. Run: python -m evals.estimate_cost"""
+"""Estimate the cost of the AI test. Run: python -m evals.estimate_cost"""
 import json
 
 import core
@@ -8,20 +8,20 @@ from evals.search_eval import NEW, ORIGINAL
 
 REQUESTS = ORIGINAL + NEW
 
-TOK = lambda obj: len(json.dumps(obj)) / 3.0  # noqa: E731  ~3 characters per token for JSON: errs on the high side
-PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00), "claude-opus-5-5": (4.00, 20.00)}  # $/1M in, out; cached 2026-11-03: re-check
+TOK = lambda obj: len(json.dumps(obj)) / 3.0  # noqa: E731
+PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00), "claude-opus-5-5": (4.00, 20.00)}  # USD per 1M tokens (in, out), 2026-11-03
 RUNS, OUT_PER_CALL, FINAL_OUT, RUN_RESULT = 3, 400, 120, 250
 ctx, ta, tb = TOK(setups.CONTEXT), TOK(setups.tools_a()), TOK(setups.tools_b())
 
 
 def conversation(setup: str, request: dict, found: list) -> tuple[float, float]:
-    """(input tokens, output tokens) of one conversation, counting every call's whole prompt again."""
+    """Return (input tokens, output tokens) for one conversation."""
     base = (ta if setup == "A" else tb) + ctx + len(request["request"]) / 4
     answerable = request["expected_action"] is not None
     if setup == "B":
         calls = [0.0] + ([base + OUT_PER_CALL + RUN_RESULT] if answerable else [])
         return base + sum(calls), OUT_PER_CALL * len(calls) + FINAL_OUT
-    fa = TOK({"actions": found})  # the real find_actions answer for this request
+    fa = TOK({"actions": found})
     calls = [base, base + OUT_PER_CALL + fa]
     if answerable:
         calls.append(base + 2 * OUT_PER_CALL + fa + RUN_RESULT)

@@ -76,9 +76,9 @@ async def test_create_event(monkeypatch):
     ("2026-12-24T10:00:00", END),          # no time zone
     ("2026-12-24", "2026-12-25"),          # date only
     (START, "2026-12-24T11:00:00"),
-    (1766570400, END),                     # a number would silently become UTC
+    (1766570400, END),                     # number
     (END, START),                          # end before start
-    (START, START),                        # end equal to start
+    (START, START),                        # end equals start
 ])
 async def test_bad_times_refused_before_any_call(monkeypatch, start, end):
     serve(monkeypatch, lambda req: httpx2.Response(200, json=ev(1)))
@@ -114,9 +114,8 @@ async def test_expired_sign_in_gives_not_connected(monkeypatch):
     with pytest.raises(GatewayError) as e:
         await run("read", "list_events", start=START, end=END)
     assert e.value.code == "NOT_CONNECTED" and "login" in e.value.message and "SECRET" not in e.value.message
-    assert api_calls() == [] and len(seen) == 1  # no retry of the refresh
+    assert api_calls() == [] and len(seen) == 1
     assert calendar.status() == "expired" and core.connections()[0]["status"] == "expired"
-    # the next call is refused up front, without touching Google
     with pytest.raises(GatewayError) as e:
         await run("read", "list_events", start=START, end=END)
     assert e.value.code == "NOT_CONNECTED" and len(seen) == 1
@@ -190,7 +189,7 @@ def test_token_file_that_is_not_an_object_means_not_connected(junk):
 @pytest.mark.parametrize("existing", [None, 0o755])
 def test_save_makes_the_folder_private_whether_new_or_existing(existing):
     home = core.home()
-    shutil.rmtree(home)  # the fixture already signed in, so start from no folder at all
+    shutil.rmtree(home)
     if existing:
         home.mkdir(parents=True)
         home.chmod(existing)
@@ -202,7 +201,7 @@ async def test_rejected_write_says_sign_in_again_and_may_be_retried(monkeypatch)
     serve(monkeypatch, lambda req: httpx2.Response(401))
     with pytest.raises(GatewayError) as e:
         await run("write", "create_event", title="x", start=START, end=END)
-    assert len(api_calls()) == 1  # never re-sent by the gateway
+    assert len(api_calls()) == 1
     assert e.value.retryable is True and "Sign in again, then retry" in e.value.message and "login" in e.value.message
     assert calendar._cache == {}
 

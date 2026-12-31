@@ -14,13 +14,13 @@ from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
 from core import Action, GatewayError, Partial, home, private_home
 
-SCOPE = "https://www.googleapis.com/auth/calendar.events"  # the only permission we ask for
-TOKEN_URL = "https://oauth2.googleapis.com/token"  # fixed, so an edited token file cannot redirect the secrets
+SCOPE = "https://www.googleapis.com/auth/calendar.events"
+TOKEN_URL = "https://oauth2.googleapis.com/token"
 API = "https://www.googleapis.com/calendar/v3"
 FIX = "Run 'python -m connectors.calendar login' in the project folder and sign in with Google (see README)."
-WANT = 21  # one more than the 20 the gateway returns, to know if there is more
-_transport = None  # tests put an httpx2.MockTransport here
-_cache: dict = {}  # access token and its expiry time, kept for this process only
+WANT = 21
+_transport = None
+_cache: dict = {}
 
 
 def _token_file() -> Path:
@@ -32,7 +32,7 @@ def _read() -> dict | None:
         d = json.loads(_token_file().read_text())
     except (OSError, ValueError):
         return None
-    return d if isinstance(d, dict) else None  # valid JSON that is not an object would crash status()
+    return d if isinstance(d, dict) else None
 
 
 def _save(data: dict) -> None:
@@ -40,7 +40,7 @@ def _save(data: dict) -> None:
     p = _token_file()
     with os.fdopen(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
         json.dump(data, f)
-    os.chmod(p, 0o600)  # also fixes a file that already existed with looser rights
+    os.chmod(p, 0o600)
 
 
 def status() -> str:
@@ -57,7 +57,7 @@ class Window(BaseModel):
     @field_validator("start", "end", mode="before")
     @classmethod
     def _text_only(cls, v):
-        if not isinstance(v, str):  # pydantic would turn a number into a UTC time
+        if not isinstance(v, str):
             raise ValueError("use ISO 8601 text with a time zone")
         return v
 
@@ -83,12 +83,12 @@ async def _access_token(c: httpx2.AsyncClient) -> str:
     d = _read() or {}
     r = await c.post(TOKEN_URL, data={"grant_type": "refresh_token", "refresh_token": d.get("refresh_token"),
                                       "client_id": d.get("client_id"), "client_secret": d.get("client_secret")})
-    if r.status_code == 400 and r.json().get("error") == "invalid_grant":  # e.g. 7 days passed in "Testing" mode
+    if r.status_code == 400 and r.json().get("error") == "invalid_grant":  # sign-in expired
         _save(d | {"expired": True})
         _cache.clear()
         raise GatewayError("NOT_CONNECTED", "Google sign-in expired. " + FIX, nothing_changed=True)
     if r.status_code != 200:
-        raise GatewayError("APP_ERROR", f"Google sign-in refresh failed (HTTP {r.status_code}).", r.status_code >= 500, nothing_changed=True)  # before the real request: nothing was sent
+        raise GatewayError("APP_ERROR", f"Google sign-in refresh failed (HTTP {r.status_code}).", r.status_code >= 500, nothing_changed=True)
     j = r.json()
     _cache.update(token=j["access_token"], exp=time.time() + j.get("expires_in", 3600))
     return _cache["token"]
@@ -97,7 +97,7 @@ async def _access_token(c: httpx2.AsyncClient) -> str:
 def _fail(r: httpx2.Response) -> GatewayError:
     code = r.status_code
     if code == 401:
-        _cache.clear()  # the next try refreshes the token
+        _cache.clear()
         return GatewayError("APP_ERROR", "Google rejected the sign-in token and did not act on the request. "
                                          "Sign in again, then retry. " + FIX, True, nothing_changed=True)
     if code == 429 or (code == 403 and "ateLimitExceeded" in r.text):
@@ -111,7 +111,7 @@ def _fail(r: httpx2.Response) -> GatewayError:
 
 
 async def _call(method: str, path: str, **kw) -> dict:
-    async with httpx2.AsyncClient(transport=_transport, timeout=None) as c:  # core.TIMEOUT is the one limit
+    async with httpx2.AsyncClient(transport=_transport, timeout=None) as c:
         token = await _access_token(c)
         r = await c.request(method, API + path, headers={"Authorization": f"Bearer {token}"}, **kw)
     if r.status_code != 200:
@@ -120,7 +120,7 @@ async def _call(method: str, path: str, **kw) -> dict:
 
 
 def _event(e: dict) -> dict:
-    t = lambda k: (e.get(k) or {}).get("dateTime") or (e.get(k) or {}).get("date")  # noqa: E731  all-day events use "date"
+    t = lambda k: (e.get(k) or {}).get("dateTime") or (e.get(k) or {}).get("date")  # noqa: E731
     return {"id": e["id"], "title": e.get("summary", "(no title)"), "start": t("start"), "end": t("end"), "url": e.get("htmlLink")}
 
 
@@ -129,7 +129,7 @@ async def list_events(a: ListEvents) -> list[dict]:
         "timeMin": a.start.isoformat(), "timeMax": a.end.isoformat(), "singleEvents": "true",
         "orderBy": "startTime", "maxResults": WANT})
     out = [_event(e) for e in j.get("items", [])]
-    return Partial(out) if j.get("nextPageToken") else out  # more pages exist: never report it as complete
+    return Partial(out) if j.get("nextPageToken") else out
 
 
 async def create_event(a: CreateEvent) -> dict:
@@ -144,7 +144,7 @@ ACTIONS = [
 
 
 def login() -> None:
-    from google_auth_oauthlib.flow import InstalledAppFlow  # only needed for sign-in
+    from google_auth_oauthlib.flow import InstalledAppFlow
 
     secret = home() / "google_client_secret.json"
     if not secret.exists():

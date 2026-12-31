@@ -1,13 +1,10 @@
-"""AI test: the same requests, two tool setups, a real model. THIS COSTS MONEY: --max-usd is required.
+"""Compare the five gateway tools (A) with one tool per action (B) on a real model.
 
-  python -m evals.ai_eval --model claude-haiku-5-5 --max-usd 1 --trial   # 3 requests, 1 run each, both setups
-  python -m evals.ai_eval --model claude-haiku-5-5 --max-usd 2           # all 40 requests, 3 runs each, both setups
+  python -m evals.ai_eval --model claude-haiku-5-5 --max-usd 1 --trial
+  python -m evals.ai_eval --model claude-haiku-5-5 --max-usd 2
 
-A = the five gateway tools (find_actions uses the improved search). B = one tool per action (86 tools).
-Both see the same 86 actions and the same context; every app reply is faked, nothing touches GitHub or Google.
-Credentials come from the environment (ANTHROPIC_API_KEY or `ant auth login`) and are never printed or saved.
-Each finished conversation is appended to a .jsonl file, so a stop (budget, error) loses nothing and a rerun continues;
---max-usd then counts what the file already cost, so it is the total limit for that file.
+Uses the paid API. App replies are faked. Results are saved to a .jsonl file and a rerun continues it.
+--max-usd is the total limit for that file.
 """
 import argparse
 import asyncio
@@ -29,10 +26,10 @@ from evals import setups
 from evals.search_eval import NEW, ORIGINAL
 
 HERE = Path(__file__).parent
-PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00), "claude-opus-5-5": (4.00, 20.00)}  # $ per 1M tokens in, out; cached 2026-11-03, re-check before a run
+PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00), "claude-opus-5-5": (4.00, 20.00)}  # USD per 1M tokens (in, out), 2026-11-03
 MAX_TURNS, MAX_OUT, RUNS = 8, 4096, 3
 TEXT = {r["id"]: r["request"] for r in ORIGINAL + NEW}
-TRIAL = ["r08", "r20", "r27"]  # one get_issue, one create_event, one no-answer request
+TRIAL = ["r08", "r20", "r27"]
 
 
 class BudgetExceeded(Exception):
@@ -41,16 +38,16 @@ class BudgetExceeded(Exception):
 
 class Budget:
     def __init__(self, limit_usd: float, price: tuple[float, float]):
-        self.limit, self.price, self.spent, self.carried = limit_usd, price, 0.0, 0.0  # carried: already saved by earlier runs, counted in spent
+        self.limit, self.price, self.spent, self.carried = limit_usd, price, 0.0, 0.0
 
     def carry(self, saved_records) -> None:
-        """A run that continues a results file starts with what that file already cost; --max-usd is the total for the file."""
-        for r in saved_records:  # a file from before cost_usd was saved: estimate from its token counts
+        """Count the cost already saved in the results file."""
+        for r in saved_records:
             self.carried += r["cost_usd"] if "cost_usd" in r else (r["input_tokens"] * self.price[0] + r["output_tokens"] * self.price[1]) / 1e6
         self.spent += self.carried
 
     def check(self, prompt_chars: int) -> None:
-        """Stop BEFORE a call that could push the total past the limit (worst case: a full prompt and max_tokens of output)."""
+        """Stop if the next call could go over the limit."""
         worst = prompt_chars / 2.5 * self.price[0] / 1e6 + MAX_OUT * self.price[1] / 1e6
         if self.spent + worst > self.limit:
             raise BudgetExceeded(f"stopping: ${self.spent:.4f} spent, the next call could cost up to ${worst:.4f}, limit ${self.limit:.2f}")
@@ -61,7 +58,6 @@ class Budget:
         self.spent += tokens_in * self.price[0] / 1e6 + g("output_tokens") * self.price[1] / 1e6
 
 
-# ---- the fake world ---------------------------------------------------------
 def _fake_run(kind: str):
     async def run(args):
         return [{"id": "1", "title": "Example"}] if kind == "read" else {"id": "evt_1", "status": "created"}
@@ -70,8 +66,8 @@ def _fake_run(kind: str):
 
 @contextlib.contextmanager
 def fake_world(db_dir: str):
-    """The same 86 actions in both setups, every one answering with a canned reply, all apps 'connected'."""
-    import server  # noqa: F401  registers the real connectors; they are replaced below
+    """Replace all actions with fake ones."""
+    import server  # noqa: F401
     saved = (core.ACTIONS, core.CONNECTORS, core.RATE_LIMIT, os.environ.get("ONE_MCP_DB"))
     acts = [dataclasses.replace(a, run=_fake_run(a.kind)) for a in setups.all_actions()]
     core.ACTIONS, core.CONNECTORS, core.RATE_LIMIT = {a.id: a for a in acts}, {a.app: (lambda: "connected", "") for a in acts}, 10**9
@@ -83,18 +79,17 @@ def fake_world(db_dir: str):
         os.environ.pop("ONE_MCP_DB", None) if saved[3] is None else os.environ.update(ONE_MCP_DB=saved[3])
 
 
-# ---- one conversation -------------------------------------------------------
 def _code(text: str, is_error: bool) -> str | None:
     if not is_error:
         return None
     try:
         return json.loads(text)["error"]["code"]
     except (ValueError, KeyError, TypeError):
-        return "SDK_ERROR"  # the SDK rejected the arguments before our code ran
+        return "SDK_ERROR"
 
 
 def attempts(setup: str, calls: list, by_name: dict) -> list[dict]:
-    """The actions the AI asked to run, whatever happened to them. Looking things up (find_actions) is not running."""
+    """Actions the model tried to run."""
     out = []
     for c in calls:
         args = c["input"] if isinstance(c["input"], dict) else {}
@@ -153,7 +148,6 @@ async def converse(model, setup: str, req: dict, tools: list, execute, by_name: 
     }
 
 
-# ---- the run ----------------------------------------------------------------
 def select(trial: bool, runs: int) -> tuple[list[dict], int]:
     reqs = [dict(r, set="original") for r in ORIGINAL] + [dict(r, set="new") for r in NEW]
     return ([r for r in reqs if r["id"] in TRIAL], 1) if trial else (reqs, runs)
@@ -182,8 +176,8 @@ async def run(model, model_name: str, tools: dict, reqs: list, runs: int, budget
                 except core.GatewayError as e:
                     return json.dumps(e.payload()), True
 
-            async def work():  # returns the stop instead of raising it: inside the client it would arrive wrapped in an ExceptionGroup
-                for run_i in range(1, runs + 1):  # a full pass over every request first: a stop still leaves a fair sample
+            async def work():
+                for run_i in range(1, runs + 1):
                     for req in reqs:
                         for setup, execute in (("A", exec_a), ("B", exec_b)):
                             if (req["id"], setup, run_i) in done:
@@ -203,7 +197,6 @@ async def run(model, model_name: str, tools: dict, reqs: list, runs: int, budget
     return list(done.values())
 
 
-# ---- the numbers ------------------------------------------------------------
 def summarize(records: list[dict]) -> dict:
     out = {}
     for setup in "AB":

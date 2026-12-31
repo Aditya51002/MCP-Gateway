@@ -47,7 +47,7 @@ class Scripted:
 def oracle(request, stage, setup):
     exp = EXPECTED[request]
     kind = "write" if exp == "calendar.create_event" else "read"
-    if setup == "A":  # asks the finder with its own, shorter words
+    if setup == "A":
         if stage == 0:
             return [use(0, "find_actions", query=" ".join(request.split()[:3]))]
         if stage == 1 and exp:
@@ -95,7 +95,7 @@ def outcomes(recs, setup, answerable):
 
 async def test_a_model_that_does_everything_right_scores_everything_right(tools, tmp_path):
     guard = []
-    for mod in (github, calendar):  # nothing may reach the real apps
+    for mod in (github, calendar):
         mod._transport = __import__("httpx2").MockTransport(lambda req: guard.append(req))
     try:
         recs, _ = await go(Scripted(oracle), tools, tmp_path)
@@ -106,14 +106,14 @@ async def test_a_model_that_does_everything_right_scores_everything_right(tools,
         assert outcomes(recs, setup, True) == {"right"} and outcomes(recs, setup, False) == {"correct_refusal"}
     assert all(r["executed_ok"] for r in recs if r["expected"])
     a = [r for r in recs if r["setup"] == "A" and r["expected"]]
-    assert all(r["queries"] == [" ".join(r["queries"][0].split())] and r["queries"][0] == " ".join(ai_eval.TEXT[r["id"]].split()[:3]) for r in a)  # the words the AI wrote
+    assert all(r["queries"] == [" ".join(r["queries"][0].split())] and r["queries"][0] == " ".join(ai_eval.TEXT[r["id"]].split()[:3]) for r in a)
     r01 = next(r for r in a if r["id"] == "r01")
-    assert r01["find_results"] and r01["calls"][1]["error"] is None  # setup A went through the real server tools
+    assert r01["find_results"] and r01["calls"][1]["error"] is None
     assert all(r["input_tokens"] > 0 and r["api_calls"] >= 1 for r in recs)
     summary = ai_eval.summarize(recs)
     assert summary["A/original"]["answerable"]["requests_correct_in_most_runs"] == 25 and summary["B/new"]["answerable"]["requests"] == 8
     assert summary["A/new"]["no_answer"]["requests"] == 2 and summary["A/original"]["find_actions_first_query_differs_from_request"] == 30
-    assert summary["A/original"]["avg_input_tokens"] < summary["B/original"]["avg_input_tokens"]  # 5 tools are smaller than 86
+    assert summary["A/original"]["avg_input_tokens"] < summary["B/original"]["avg_input_tokens"]
 
 
 async def test_a_model_that_always_refuses(tools, tmp_path):
@@ -143,8 +143,8 @@ async def test_the_spending_limit_stops_the_run_before_it_is_passed(tools, tmp_p
     with pytest.raises(ai_eval.BudgetExceeded):
         await ai_eval.run(model, "fake", tools, reqs, 3, budget, tmp_path / "r.jsonl")
     assert budget.spent <= limit
-    saved = (tmp_path / "r.jsonl").read_text().splitlines() if (tmp_path / "r.jsonl").exists() else []  # a tiny limit stops before any call
-    assert len(saved) < 240 and model.calls < 600  # it stopped long before the full run
+    saved = (tmp_path / "r.jsonl").read_text().splitlines() if (tmp_path / "r.jsonl").exists() else []
+    assert len(saved) < 240 and model.calls < 600
     assert limit > 0.002 or (model.calls == 0 and budget.spent == 0)
 
 
@@ -197,12 +197,12 @@ async def test_a_continued_run_counts_the_cost_already_in_the_file_against_the_l
         await ai_eval.run(Scripted(oracle), "fake", tools, reqs, 1, ai_eval.Budget(limit, HAIKU), path)
     saved = sum(json.loads(x)["cost_usd"] for x in path.read_text().splitlines())
     assert 0 < saved <= limit
-    again = ai_eval.Budget(limit, HAIKU)  # the same --max-usd on the second run
+    again = ai_eval.Budget(limit, HAIKU)
     with pytest.raises(ai_eval.BudgetExceeded):
         await ai_eval.run(Scripted(oracle), "fake", tools, reqs, 1, again, path)
     total = sum(json.loads(x)["cost_usd"] for x in path.read_text().splitlines())
     assert again.carried == pytest.approx(saved, abs=1e-6) and again.spent >= saved
-    assert total <= limit  # without the fix this would be up to twice the limit
+    assert total <= limit
     assert again.spent == pytest.approx(total, abs=1e-5)
 
 

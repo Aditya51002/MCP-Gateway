@@ -5,7 +5,7 @@ from typing import Any
 from mcp.server import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
-import connectors  # noqa: F401  registers the apps
+import connectors  # noqa: F401
 import core
 from core import GatewayError
 
@@ -80,4 +80,4 @@ def find_setup(names: list[str] | None = None) -> CallToolResult:
 
 
 if __name__ == "__main__":
-    mcp.run()  # stdio; never print to stdout here, it carries the protocol
+    mcp.run()  # stdout is used by MCP

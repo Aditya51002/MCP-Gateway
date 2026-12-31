@@ -9,7 +9,7 @@ FIELDS = {"name", "type", "use_for", "steps", "checked_on"}
 def test_known_name_returns_steps():
     (item,) = core.find_setup(["xlsx"])["items"]
     assert item["name"] == "xlsx" and item["type"] == "skill" and item["steps"]
-    assert core.find_setup(["google drive"])["items"][0]["name"] == "Google Drive"  # exact name, any case
+    assert core.find_setup(["google drive"])["items"][0]["name"] == "Google Drive"
     assert "checked_on" not in item
 
 

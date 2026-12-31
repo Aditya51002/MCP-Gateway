@@ -1,10 +1,37 @@
 # One MCP Gateway
 
-One local MCP server that lets Claude use GitHub and Google Calendar, and tells you which skill or connector to add for your work. (Full README comes in the last step.)
+[![tests](https://github.com/Aditya51002/MCP---Server/actions/workflows/test.yml/badge.svg)](https://github.com/Aditya51002/MCP---Server/actions/workflows/test.yml)
+
+One local MCP server that lets Claude read your GitHub issues, read and add Google Calendar events, and tell you which Claude skill or connector to add for your work.
+
+Most MCP servers give the AI one tool per action, so the list grows with every app. This one always shows five tools. Claude searches for the action it needs, then runs it.
+
+## What it can do
+
+| Tool | What it does |
+|---|---|
+| `find_actions` | Finds up to 5 actions that match a request, with their input format |
+| `run_read_action` | Runs an action that only looks at data |
+| `run_write_action` | Runs an action that changes data |
+| `list_connections` | Shows which apps are connected and how to fix the others |
+| `find_setup` | Suggests skills and connectors from a fixed list of 10, with setup steps |
+
+| Action | Kind |
+|---|---|
+| `github.list_issues` | read |
+| `github.get_issue` | read |
+| `calendar.list_events` | read |
+| `calendar.create_event` | write |
 
 ## Setup
 
-Needs **Python 3.11 or newer** (the MCP SDK requires it).
+You can connect GitHub, Google Calendar, or both. `find_setup` works with neither.
+
+### 1. Install
+
+You need git and **Python 3.11 or newer**. On Ubuntu and Debian, also run `sudo apt install python3-venv`.
+
+macOS and Linux:
 
 ```bash
 git clone https://github.com/Aditya51002/MCP---Server.git
@@ -14,19 +41,193 @@ python3 -m venv .venv
 .venv/bin/python -m pytest
 ```
 
-Use `pip install -e .` (an editable install), not `pip install .`: the server reads `catalog.json` from the project folder.
+Windows (PowerShell; not tested by us):
 
-CI installs from `requirements.lock` (exact versions with hashes). After you change dependencies in `pyproject.toml`, refresh it with:
+```powershell
+git clone https://github.com/Aditya51002/MCP---Server.git
+cd MCP---Server
+py -m venv .venv
+.venv\Scripts\python -m pip install -e ".[dev]"
+.venv\Scripts\python -m pytest
+```
+
+The tests need no accounts or tokens. Keep the `-e`: the server reads `catalog.json` from this folder. Do not move the folder afterwards, because Claude Desktop will point to it.
+
+### 2. GitHub token
+
+1. On GitHub, click your profile picture, then **Settings** > **Developer settings** > **Personal access tokens** > **Fine-grained tokens** > **Generate new token**.
+2. Enter a **Token name** and an **Expiration**. Under **Resource owner**, choose the account that owns the repos.
+3. Under **Repository access**, choose **Only select repositories** and pick the repos you need.
+4. Under **Permissions**, add the repository permission **Issues** with **Read-only** access. GitHub adds **Metadata: read-only** by itself. Add nothing else.
+5. Click **Generate token** and copy it now. GitHub shows it only once.
+
+The token goes in the Claude Desktop config in step 4. If an organization owns the repo, it may have to approve the token first.
+
+Also set `GITHUB_REPOS` to the same repos, for example `Aditya51002/MCP---Server` (separate several with commas). The gateway then refuses any other repo before it sends anything to GitHub. This matters because every fine-grained token can also read all public repos.
+
+### 3. Google sign-in
+
+Google needs you to create your own small "app" once. It is free for this use.
+
+1. Open the [Google Cloud console](https://console.cloud.google.com/) and create or select a project.
+2. Enable the [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com) for that project.
+3. Open **Menu** > **Google Auth platform** > **Branding**. If it is not configured yet, click **Get started** and fill in the app name and your email address.
+4. Under **Audience**, choose the user type:
+   - **Personal**, if Google offers it: only your own account can sign in, and the sign-in does not expire after 7 days. You cannot change this type later.
+   - **External** otherwise. Then open **Audience** > **Test users** > **Add users** and add your own Google address. While the app is in "Testing", **Google ends the sign-in after 7 days** and you repeat step 7.
+5. Open **Clients** > **Create client**, set the application type to **Desktop app**, and click **Create**. Download the JSON file straight away: Google shows the client secret only once.
+6. Save that file as `google_client_secret.json` in the gateway's private folder, using your real download name:
+
+   ```bash
+   mkdir -p ~/.one-mcp-gateway && chmod 700 ~/.one-mcp-gateway
+   mv ~/Downloads/client_secret_*.json ~/.one-mcp-gateway/google_client_secret.json
+   chmod 600 ~/.one-mcp-gateway/google_client_secret.json
+   ```
+
+   On Windows the folder is `%USERPROFILE%\.one-mcp-gateway`.
+7. In the project folder, sign in:
+
+   ```bash
+   .venv/bin/python -m connectors.calendar login
+   ```
+
+   On Windows: `.venv\Scripts\python -m connectors.calendar login`. A browser opens. With an External app, Google may warn that it is not verified; continue only because it is the app you just made. Allow the calendar permission.
+
+You should see `Signed in. Token saved to ...`. A `RuntimeWarning` about `connectors.calendar` before it is harmless. The gateway asks only for the `calendar.events` permission, which lets it view and edit events. It has no action that edits or deletes an event.
+
+Error messages say `python -m connectors.calendar login`. Use the full `.venv` command above, because a plain `python` may not have the packages.
+
+### 4. Claude Desktop
+
+Claude Desktop runs on macOS and Windows, and on Ubuntu and Debian as a beta.
+
+1. In Claude Desktop, open the app menu > **Settings** > **Developer** > **Edit Config**. This opens the folder with `claude_desktop_config.json`:
+   - macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
+   - Windows: `%APPDATA%\Claude\claude_desktop_config.json`
+   - Linux: `~/.config/Claude/claude_desktop_config.json`
+2. Add the server. Replace both `/full/path/to` parts with the real folder (run `pwd` in the project folder to see it), and fill in your token and repos:
+
+   ```json
+   {
+     "mcpServers": {
+       "one-mcp-gateway": {
+         "command": "/full/path/to/MCP---Server/.venv/bin/python",
+         "args": ["/full/path/to/MCP---Server/server.py"],
+         "env": {
+           "GITHUB_TOKEN": "paste-your-token-here",
+           "GITHUB_REPOS": "your-name/your-repo"
+         }
+       }
+     }
+   }
+   ```
+
+   - If the file already has `mcpServers`, add only the `"one-mcp-gateway": { ... }` part inside it.
+   - On Windows, use double backslashes: `"C:\\path\\to\\MCP---Server\\.venv\\Scripts\\python.exe"` and `"C:\\path\\to\\MCP---Server\\server.py"`.
+   - Not using GitHub? Leave out the `env` part. Google needs nothing here.
+   - The file now holds your token as plain text. Do not share or commit it.
+3. Quit Claude Desktop completely and open it again. Do this after every change to the file, including a new token.
+4. Ask: **"Which apps are connected in my gateway?"** Claude should call `list_connections`. For GitHub, `connected` only means a token is set, so also ask: **"List the open issues in your-name/your-repo."**
+
+### If something is wrong
+
+| You see | Do this |
+|---|---|
+| The server is missing or failed | Check both paths in the config, then the log `mcp-server-one-mcp-gateway.log` in `~/Library/Logs/Claude` (macOS), `~/.config/Claude/logs` (Linux), or `%APPDATA%\Claude\logs` or `%LOCALAPPDATA%\Claude\logs` (Windows) |
+| `github is not connected` | Set `GITHUB_TOKEN` in the config and restart Claude Desktop |
+| `GitHub rejected the token` | It is wrong or expired: make a new one (step 2) |
+| `GitHub refused access` or `does not exist, or the token cannot see it` | Check the repo name, the token's repos and its **Issues** permission |
+| `is not in GITHUB_REPOS` | Add the repo to `GITHUB_REPOS` and restart Claude Desktop |
+| `calendar is not connected` or `Google sign-in expired` | Run the sign-in command again (step 3.7). No restart needed |
+| `Google refused access` | Enable the Calendar API (step 3.2), then sign in again and allow the permission |
+| `Save your Google OAuth client file as ...` | Do step 3.6 |
+
+## Settings
+
+All are optional environment variables. Put them in `env` in the Claude Desktop config.
+
+| Name | Meaning |
+|---|---|
+| `GITHUB_TOKEN` | The GitHub token. Without it, GitHub is not connected |
+| `GITHUB_REPOS` | The only repos the gateway may read. Without it: every repo the token can see |
+| `ONE_MCP_HOME` | The private folder, instead of `~/.one-mcp-gateway`. Set it for the Google sign-in command too |
+| `ONE_MCP_DB` | The log file, instead of `log.db` in the private folder |
+
+## Safety
+
+- Reads and writes are separate tools, so Claude Desktop can ask you before a change.
+- Every input is checked before anything is sent. A failed read may be tried once more; a write never is. If a write times out, the error says to check the app first.
+- Each action has 10 seconds per try, and at most 30 actions run per minute.
+- The local log stores the time, tool, action, result and duration. It never stores your input or the reply.
+- Text from GitHub and Calendar is marked as data, not instructions. This lowers the risk of hidden instructions in an issue, but cannot remove it. Read what Claude wants to write before you approve it.
+- To remove access: delete the token on GitHub, remove the app in your [Google account connections](https://myaccount.google.com/connections), and delete `~/.one-mcp-gateway`.
+
+## How good is the search?
+
+`find_actions` matches words; it uses no AI. We measured whether it puts the right action first, before and after one improvement: clearer action descriptions, and a small bonus for "get one item" actions when the request contains a number.
+
+Of the requests that have a right answer:
+
+| Requests | Actions searched | Right action first: before | after | In the top 5: before | after |
+|---|---|---|---|---|---|
+| Original (25) | the 4 real ones | 14.0 (11-17) | **19.8** (19-21) | 19.0 | **23.0** |
+| Original (25) | 4 real + 82 fake | 10.2 (8-13) | **17.9** (16-20) | 16.1 (13-18) | **21.4** (20-23) |
+| New (8) | the 4 real ones | 3.0 (2-4) | **5.3** (5-6) | 4.0 | **6.0** |
+| New (8) | 4 real + 82 fake | 1.5 (1-2) | **4.5** (4-6) | 2.9 (2-4) | **5.3** (5-6) |
+
+Of the requests that no action can do, where the right result is to find nothing:
+
+| Requests | Actions searched | Found nothing: before | after |
+|---|---|---|---|
+| Original (5) | the 4 real ones | 3 | **2** (worse) |
+| Original (5) | 4 real + 82 fake | 1 | **0** (worse) |
+| New (2) | the 4 real ones | 1 | 1 |
+| New (2) | 4 real + 82 fake | 0 | 0 |
+
+Equal scores are broken by list order, so each number is an average over many orders (24 for the real actions, 20 for the mixed list). The lowest and highest results are in brackets when they differ.
+
+What these numbers do not show:
+
+- **The original requests are not a fair test of the improvement.** We had seen their scores before we changed the search.
+- **The new requests are fairer but very few.** We committed them before changing the search and scored each version once. With 8 requests, one request is 12.5 points, so do not read these as exact percentages.
+- We wrote all 40 requests ourselves. They are not from real users. The 82 extra actions are invented too.
+- Finding too much got worse, not better. Claude has to notice that no result fits.
+- This tests only the search, with each request passed in word for word. Claude writes its own search words and can search again, so its results may be better or worse. We have not measured that.
+
+Run it yourself (free, no network):
+
+```bash
+.venv/bin/python -m evals.search_eval --set both
+```
+
+The saved scores are in [evals/results](evals/results): `old-search` is before, `new-search` is after.
+
+## Known limits
+
+- **One user, one computer.** The server runs locally and the action limit is kept in memory, so it resets on restart.
+- **GitHub is read-only and covers issues only.** Pull requests are left out, and issue text is cut at 2,000 characters.
+- **Calendar uses your main calendar only.** It cannot invite people, or change or delete events.
+- **Lists return at most 20 items** and say when there were more.
+- **The setup steps in `find_setup` are not confirmed** in every version of the Claude app. Menu names change.
+- **`list_issues` opens a new connection for every page.** A normal repo needs one page. A repo that is mostly pull requests can need up to 10, so the call is slower.
+
+## Future work
+
+- **Paid AI test (built, not run).** It gives a real model the same 40 requests in two setups: these five tools, and one tool for each of the 86 actions. It would show whether the gateway chooses better and costs less. Until it is run, we make no claim about either. The harness is in [evals/ai_eval.py](evals/ai_eval.py) and needs a spending limit to start. `.venv/bin/python -m evals.estimate_cost` estimates the cost for free.
+- Search by meaning instead of matching words.
+- More apps and actions.
+
+## Development
+
+The code is `server.py` (the five tools), `core.py` (search, checks, log, errors), `connectors/` (one file per app) and `catalog.json` (the setup list). [DEMO.md](DEMO.md) has a 60-90 second demo script.
+
+CI runs the tests on Python 3.11 and 3.14, with the exact versions in `requirements.lock`. After you change dependencies in `pyproject.toml`, refresh it:
 
 ```bash
 .venv/bin/pip install uv
 .venv/bin/uv pip compile pyproject.toml --extra dev --universal --generate-hashes --python-version 3.11 -o requirements.lock
 ```
 
-## Limit GitHub to your own repos (recommended)
+## License
 
-Set `GITHUB_REPOS` next to `GITHUB_TOKEN`, for example `GITHUB_REPOS="Aditya51002/MCP---Server"` (several repos: separate them with commas). The gateway then refuses any other repo before it sends anything to GitHub, whatever the letter case. Without it, the gateway can read every repo your token can see. The token should be limited to the same repos too, so each setting backs up the other.
-
-## Known limits
-
-- **`list_issues` opens a new connection for every page.** A normal repo needs one page. A repo that is mostly pull requests can need up to 10 pages in a row, so the call is slower. Upgrade: reuse one connection for all pages.
+[MIT](LICENSE)

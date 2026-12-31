@@ -2,6 +2,8 @@
 
 [![tests](https://github.com/Aditya51002/MCP-Gateway/actions/workflows/test.yml/badge.svg)](https://github.com/Aditya51002/MCP-Gateway/actions/workflows/test.yml)
 
+<!-- DEMO VIDEO: replace this line with: [Watch the demo (90 seconds)](VIDEO_LINK) -->
+
 One local MCP server that lets Claude read your GitHub issues, read and add Google Calendar events, and tell you which Claude skill or connector to add for your work.
 
 Most MCP servers give the AI one tool per action, so the list grows with every app. This one always shows five tools. Claude searches for the action it needs, then runs it.
@@ -22,6 +24,42 @@ Most MCP servers give the AI one tool per action, so the list grows with every a
 | `github.get_issue` | read |
 | `calendar.list_events` | read |
 | `calendar.create_event` | write |
+
+## How it works
+
+```mermaid
+flowchart TD
+    claude["Claude Desktop"]
+    subgraph gateway["One MCP Gateway (on your computer)"]
+        find["find_actions"]
+        run["run_read_action<br/>run_write_action"]
+        conn["list_connections"]
+        setup["find_setup"]
+        actions["Action list"]
+        check["Safety check"]
+        log[("Action log")]
+        catalog["Setup catalog"]
+        saved["Saved token and sign-in"]
+    end
+    github["GitHub"]
+    calendar["Google Calendar"]
+
+    claude --> find & run & conn & setup
+    find -->|searches| actions
+    run --> check
+    check -->|allowed| github & calendar
+    run -->|records each run| log
+    conn -->|checks| saved
+    setup -->|reads| catalog
+```
+
+The safety check covers the action name, read or write, the input, the rate limit and the connection.
+
+## Design choices
+
+- **Why five tools?** Claude reads every tool's description, so one tool per action makes that list grow with each new app. Here, new actions go into the search and the list stays at five.
+- **Why are writes never retried?** A write that timed out may still have worked, so a second try could create the same event twice. The gateway tells you to check the app instead.
+- **Why does the log hold no private data?** A log is easy to forget or share by accident. It records only which action ran, when, how long it took and whether it worked, which is enough to find a problem.
 
 ## Setup
 

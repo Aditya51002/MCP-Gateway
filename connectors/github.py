@@ -6,7 +6,7 @@ from typing import Literal
 import httpx2
 from pydantic import BaseModel, Field
 
-from core import Action, GatewayError, Partial
+from core import CALLER, Action, GatewayError, Partial
 
 FIX = ("Create a fine-grained GitHub token with only 'Issues: read' on the repos you need, "
        "and set it as GITHUB_TOKEN in the environment of this server (see README).")
@@ -55,6 +55,8 @@ async def _get(path: str, params: dict | None = None) -> httpx2.Response:
             r = await c.get(path, params=params)
             if r.status_code not in (301, 302, 307, 308):
                 break
+            if CALLER.get():  # an issue that was moved leads to another repo, maybe one of another group
+                raise GatewayError("NOT_FOUND", "GitHub has moved this repo or issue. The new place was not opened.")
             # only follow redirects on api.github.com
             nxt = httpx2.URL(str(r.url)).join(r.headers.get("location", ""))
             if nxt.scheme != "https" or nxt.host != httpx2.URL(API).host or nxt.port not in (None, 443):
@@ -73,9 +75,17 @@ def _issue(i: dict) -> dict:
             "comments": i.get("comments", 0), "created_at": i["created_at"], "updated_at": i["updated_at"]}
 
 
+def server_repos() -> list[str]:
+    return [r for r in re.split(r"[,\s]+", os.environ.get("GITHUB_REPOS", "")) if r]
+
+
 def _allowed(owner: str, repo: str) -> None:
-    """Check the repo against GITHUB_REPOS, if set."""
-    allowed = {r.lower(): r for r in re.split(r"[,\s]+", os.environ.get("GITHUB_REPOS", "")) if r}
+    """Check the repo against the pass in hosted mode, else against GITHUB_REPOS, if set."""
+    if caller := CALLER.get():
+        if f"{owner}/{repo}".lower() not in caller.repos:  # names no other repo: they can belong to other groups
+            raise GatewayError("INVALID_INPUT", f"{owner}/{repo} is not available in this group.", nothing_changed=True)
+        return
+    allowed = {r.lower(): r for r in server_repos()}
     if allowed and f"{owner}/{repo}".lower() not in allowed:
         raise GatewayError("INVALID_INPUT", f"{owner}/{repo} is not in GITHUB_REPOS, so this gateway will not read it. "
                                             f"Allowed: {', '.join(allowed.values())}.", nothing_changed=True)

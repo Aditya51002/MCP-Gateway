@@ -191,12 +191,74 @@ All are optional environment variables. Put them in `env` in the Claude Desktop 
 | `ONE_MCP_HOME` | The private folder, instead of `~/.one-mcp-gateway`. Set it for the Google sign-in command too |
 | `ONE_MCP_DB` | The log file, instead of `log.db` in the private folder |
 
+## Hosted mode
+
+`python hosted.py` runs the gateway over HTTP, for one company and for a backend that signs a pass for each question. Local mode (`server.py`) does not change and needs none of this.
+
+| | Local | Hosted |
+|---|---|---|
+| Who may use it | You, through Claude Desktop | Whoever holds a valid pass, checked on every request |
+| Tools | All five | `find_actions`, `run_read_action`, `list_connections` |
+| Apps | GitHub and Calendar | GitHub, read-only. The calendar is one person's own, so it is off |
+| Repos | `GITHUB_REPOS`, if set | Only those in the pass **and** in `GITHUB_REPOS` |
+| Limit | 30 actions a minute | 30 actions a minute for each user |
+
+### Settings
+
+It does not start without the first three.
+
+| Name | Meaning |
+|---|---|
+| `GATEWAY_PASS_SECRET` | At least 32 characters, the same as in the backend. Not the login secret. Make one with `openssl rand -hex 32` |
+| `GATEWAY_ORG_ID` | The id of the one company this gateway serves |
+| `GITHUB_REPOS` | The repos it may read, as `owner/name`, separated by commas |
+| `GITHUB_TOKEN` | The GitHub token. Without it, GitHub is not connected |
+| `GATEWAY_HOST` | The address it listens on. Default: `127.0.0.1`, this computer only |
+| `GATEWAY_PORT` | Default: `8200` |
+| `GATEWAY_ALLOWED_HOSTS` | The names callers may use for it, with the port, separated by commas. Default: `GATEWAY_HOST` and `localhost`, both with the port |
+
+It reads them from the environment, not from a file. [.env.example](.env.example) lists them all.
+
+It speaks plain HTTP. Keep it on a private network, never on the open internet: whoever can read the traffic can use a pass until it expires.
+
+### The pass
+
+A JWT, signed with HS256, sent with every request to `/mcp` as `Authorization: Bearer <pass>`:
+
+```json
+{
+  "iss": "collix-backend",
+  "aud": "mcp-gateway",
+  "iat": 1798800000,
+  "nbf": 1798800000,
+  "exp": 1798800120,
+  "orgId": "the company",
+  "groupId": "the group",
+  "userId": "the person who asks",
+  "actions": ["github.list_issues", "github.get_issue"],
+  "repos": ["owner/name"]
+}
+```
+
+- Every field is needed. Ids have up to 64 letters, digits, `-` or `_`. `aud` is one text, not a list.
+- It may be valid for at most 5 minutes; 2 are enough. The clocks of the two computers may differ by 5 seconds.
+- Anything wrong gets the answer 401, before the rest of the request is read. The reason is not sent, only its kind is written to the error output.
+- Actions or repos the gateway does not offer are ignored, not an error.
+
+### Design choices
+
+- **No sessions.** Each request stands alone, so a connection cannot keep the rights of an earlier pass.
+- **The repos are in the pass.** With only a list on the server, each group could read the repos of all others. An error names only the repo that was asked for.
+- **Redirects from GitHub are not followed.** An issue that was moved leads to another repo, maybe one of another group. After renaming a repo, update `GITHUB_REPOS` and the group's setting.
+- **The limit counts for each company and user**, for at most 10,000 people at a time. When that is full, new people wait. Nobody is dropped early, because that would give them a fresh limit.
+- **A pass can be used more than once** until it expires. All hosted actions only read, so this is accepted. Writing needs more than that.
+
 ## Safety
 
 - Reads and writes are separate tools, so Claude Desktop can ask you before a change.
 - Every input is checked before anything is sent. A failed read may be tried once more; a write never is. If a write times out, the error says to check the app first.
 - Each action has 10 seconds per try, and at most 30 actions run per minute.
-- The local log stores the time, tool, action, result and duration. It never stores your input or the reply.
+- The local log stores the time, tool, action, result and duration, and in hosted mode also the ids of the company, group and user. It never stores your input or the reply.
 - Text from GitHub and Calendar is marked as data, not instructions. This lowers the risk of hidden instructions in an issue, but cannot remove it. Read what Claude wants to write before you approve it.
 - To remove access: delete the token on GitHub, remove the app in your [Google account connections](https://myaccount.google.com/connections), and delete `~/.one-mcp-gateway`.
 
@@ -242,7 +304,7 @@ The saved scores are in [evals/results](evals/results): `old-search` is before, 
 
 ## Known limits
 
-- **One user, one computer.** The server runs locally and the action limit is kept in memory, so it resets on restart.
+- **One user, one computer**, or one company in [hosted mode](#hosted-mode). The action limit is kept in memory, so it resets on restart and does not count across several servers.
 - **GitHub is read-only and covers issues only.** Pull requests are left out, and issue text is cut at 2,000 characters.
 - **Calendar uses your main calendar only.** It cannot invite people, or change or delete events.
 - **Lists return at most 20 items** and say when there were more.
@@ -257,7 +319,7 @@ The saved scores are in [evals/results](evals/results): `old-search` is before, 
 
 ## Development
 
-The code is `server.py` (the five tools), `core.py` (search, checks, log, errors), `connectors/` (one file per app) and `catalog.json` (the setup list). [DEMO.md](DEMO.md) has a 60-90 second demo script.
+The code is `server.py` (the five tools), `hosted.py` (hosted mode), `core.py` (search, checks, log, errors), `connectors/` (one file per app) and `catalog.json` (the setup list). [DEMO.md](DEMO.md) has a 60-90 second demo script.
 
 CI runs the tests on Python 3.11 and 3.14, with the exact versions in `requirements.lock`. After you change dependencies in `pyproject.toml`, refresh it:
 

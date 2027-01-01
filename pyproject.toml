@@ -9,6 +9,8 @@ dependencies = [
   "pydantic>=2.12",
   "google-auth",
   "google-auth-oauthlib",
+  "pyjwt>=2.10",
+  "uvicorn",
 ]
 
 [project.optional-dependencies]
@@ -16,7 +18,7 @@ dev = ["pytest"]
 evals = ["anthropic"]
 
 [tool.setuptools]
-py-modules = ["server", "core"]
+py-modules = ["server", "core", "hosted"]
 packages = ["connectors"]
 
 [tool.pytest.ini_options]

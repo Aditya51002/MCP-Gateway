@@ -11,6 +11,7 @@ dependencies = [
   "google-auth-oauthlib",
   "pyjwt>=2.10",
   "uvicorn",
+  "cryptography>=45",
 ]
 
 [project.optional-dependencies]
@@ -18,7 +19,7 @@ dev = ["pytest"]
 evals = ["anthropic"]
 
 [tool.setuptools]
-py-modules = ["server", "core", "hosted"]
+py-modules = ["server", "core", "hosted", "connections"]
 packages = ["connectors"]
 
 [tool.pytest.ini_options]

@@ -17,6 +17,7 @@ import pytest
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
+import connections
 import core
 import hosted
 from connectors import calendar, github
@@ -26,7 +27,9 @@ pytestmark = pytest.mark.anyio
 ROOT = Path(__file__).parent.parent
 SECRET = "made-up-pass-secret-for-the-tests-only"
 URL = "http://127.0.0.1:8200/mcp"
-ENV = {"GATEWAY_PASS_SECRET": SECRET, "GATEWAY_ORG_ID": "tea-shop", "GITHUB_REPOS": "tea/web, tea/app, tea/secret-plans", "GITHUB_TOKEN": "ghp_FAKE"}
+ENV = {"GATEWAY_PASS_SECRET": SECRET, "GATEWAY_DATA_KEY": "00112233445566778899aabbccddeeff" * 2,
+       # Settings of local mode, which hosted mode must never use.
+       "GITHUB_TOKEN": "ghp_LOCAL_ONLY", "GITHUB_REPOS": "other/thing"}
 READS = ["github.list_issues", "github.get_issue"]
 LIST = {"action_id": "github.list_issues", "input": {"owner": "tea", "repo": "web"}}
 
@@ -49,14 +52,16 @@ def issue(number, repo):
 @pytest.fixture(autouse=True)
 def stand_in(monkeypatch):
     """GitHub answers slowly enough for requests to overlap."""
-    for name in ("JWT_SECRET", "GATEWAY_HOST", "GATEWAY_PORT", "GATEWAY_ALLOWED_HOSTS"):
+    for name in ("JWT_SECRET", "GATEWAY_DATA_KEY_OLD", "GATEWAY_DB", "GATEWAY_HOST", "GATEWAY_PORT", "GATEWAY_ALLOWED_HOSTS"):
         monkeypatch.delenv(name, raising=False)
     for name, value in ENV.items():
         monkeypatch.setenv(name, value)
+    connections.Store(connections.store_path(), connections.read_keys()[0]).add("tea-shop", "github", "ghp_FAKE", ["tea/web", "tea/app", "tea/secret-plans"])
     asked = []
 
     async def answer(request):
         asked.append(request.url.path)
+        assert request.headers["authorization"] == "Bearer ghp_FAKE"
         await asyncio.sleep(0.02)
         _, _, owner, repo, *rest = request.url.path.split("/")
         return httpx2.Response(200, json=[issue(1, f"{owner}/{repo}")] if rest == ["issues"] else issue(int(rest[1]), f"{owner}/{repo}"))
@@ -121,7 +126,7 @@ BAD = {
     "other audience": lambda: headers(signed(aud="collix-web")),
     "several audiences": lambda: headers(signed(aud=["mcp-gateway", "collix-web"])),
     "other issuer": lambda: headers(signed(iss="someone")),
-    "other company": lambda: headers(signed(orgId="coffee-shop")),
+    "a company that is no id": lambda: headers(signed(orgId="tea shop")),
     "too long a lifetime": lambda: headers(signed(exp=now(301))),
     "too long, hidden by a later start": lambda: headers(signed(iat=now(-200), exp=now(120))),
     "expiry that is no number": lambda: headers(signed(exp=float("inf"))),
@@ -195,11 +200,11 @@ async def test_an_action_outside_the_pass_is_refused(action, stand_in):
 
 
 @pytest.mark.parametrize("repos,asked", [
-    (["tea/web"], "tea/app"),  # on the server's list, not in the pass
-    (["tea/web", "other/thing"], "other/thing"),  # in the pass, not on the server's list
+    (["tea/web"], "tea/app"),  # in the connection, not in the pass
+    (["tea/web", "other/thing"], "other/thing"),  # in the pass, not in the connection
     ([], "tea/web"),
 ])
-async def test_a_repo_must_be_in_the_pass_and_on_the_list_and_no_other_is_named(repos, asked, stand_in):
+async def test_a_repo_must_be_in_the_pass_and_in_the_connection_and_no_other_is_named(repos, asked, stand_in):
     owner, repo = asked.split("/")
     async with gateway() as http:
         r = await call(http, signed(repos=repos), action_id="github.get_issue", input={"owner": owner, "repo": repo, "issue_number": 1})
@@ -324,7 +329,9 @@ async def test_the_log_names_the_people_but_no_content(caplog, capfd):
         assert private not in written
 
 
-async def test_an_old_log_file_still_works():
+async def test_an_old_log_file_still_works(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_FAKE")
+    monkeypatch.setenv("GITHUB_REPOS", "tea/web")
     with sqlite3.connect(os.environ["ONE_MCP_DB"]) as db:
         db.execute("CREATE TABLE action_log (id INTEGER PRIMARY KEY, created_at TEXT NOT NULL, tool TEXT NOT NULL, action_id TEXT, status TEXT NOT NULL, error_code TEXT, duration_ms INTEGER NOT NULL)")
         db.execute("INSERT INTO action_log (created_at, tool, status, duration_ms) VALUES ('2026-12-01', 'run_read_action', 'ok', 5)")
@@ -364,8 +371,8 @@ async def test_web_pages_and_large_requests_are_refused():
 
 @pytest.mark.parametrize("name,value", [
     ("GATEWAY_PASS_SECRET", None), ("GATEWAY_PASS_SECRET", "x" * 31), ("GATEWAY_PASS_SECRET", " " * 40), ("JWT_SECRET", SECRET),
-    ("GATEWAY_ORG_ID", None), ("GATEWAY_ORG_ID", "tea-shop,coffee-shop"),
-    ("GITHUB_REPOS", None), ("GITHUB_REPOS", " , "), ("GITHUB_REPOS", "tea"), ("GITHUB_REPOS", "tea/web tea/*"),
+    ("GATEWAY_DATA_KEY", None), ("GATEWAY_DATA_KEY", "ab" * 32), ("GATEWAY_DATA_KEY", "00112233445566778899aabbccddeef" * 2), ("GATEWAY_DATA_KEY", "a good long sentence is not a key, whatever its length may be!!"),
+    ("GATEWAY_DATA_KEY_OLD", "short"), ("GATEWAY_DATA_KEY_OLD", ENV["GATEWAY_DATA_KEY"].upper()),
     ("GATEWAY_PORT", "0"), ("GATEWAY_PORT", "http"),
 ])
 def test_it_does_not_start_with_a_missing_or_wrong_setting(monkeypatch, name, value):
@@ -373,11 +380,20 @@ def test_it_does_not_start_with_a_missing_or_wrong_setting(monkeypatch, name, va
     with pytest.raises(SystemExit) as e:
         hosted.load_settings()
     assert ("GATEWAY_PASS_SECRET" if name == "JWT_SECRET" else name) in str(e.value) and SECRET not in str(e.value)
+    assert not value or len(value) < 8 or value not in str(e.value)
+
+
+@pytest.mark.parametrize("name", ["GATEWAY_PASS_SECRET", "JWT_SECRET", "GITHUB_TOKEN"])
+def test_the_data_key_must_differ_from_every_other_secret(monkeypatch, name):
+    monkeypatch.setenv(name, ENV["GATEWAY_DATA_KEY"])
+    with pytest.raises(SystemExit, match="GATEWAY_DATA_KEY must not be the same") as e:
+        hosted.load_settings()
+    assert ENV["GATEWAY_DATA_KEY"] not in str(e.value)
 
 
 def test_it_listens_on_this_computer_only_unless_configured(monkeypatch):
     s = hosted.load_settings()
-    assert (s.host, s.port, s.allowed_hosts) == ("127.0.0.1", 8200, ["127.0.0.1:8200", "localhost:8200"]) and SECRET not in repr(s)
+    assert (s.host, s.port, s.allowed_hosts) == ("127.0.0.1", 8200, ["127.0.0.1:8200", "localhost:8200"]) and SECRET not in repr(s) and "keys" not in repr(s)
     monkeypatch.setenv("GATEWAY_HOST", "10.0.0.5")
     monkeypatch.setenv("GATEWAY_ALLOWED_HOSTS", "gateway:8200, 10.0.0.5:8200")
     s = hosted.load_settings()
@@ -387,15 +403,15 @@ def test_it_listens_on_this_computer_only_unless_configured(monkeypatch):
 async def test_the_real_program_starts_answers_and_writes_no_secret(tmp_path):
     env = {"PATH": "/usr/bin:/bin", "ONE_MCP_DB": str(tmp_path / "real.db"), "ONE_MCP_HOME": str(tmp_path / "home")}
     refused = subprocess.run([sys.executable, "hosted.py"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
-    assert refused.returncode == 1 and all(name in refused.stderr for name in ("GATEWAY_PASS_SECRET", "GATEWAY_ORG_ID", "GITHUB_REPOS"))
+    assert refused.returncode == 1 and all(name in refused.stderr for name in ("GATEWAY_PASS_SECRET", "GATEWAY_DATA_KEY"))
 
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     token = signed(repos=["tea/app"])
     with (tmp_path / "out").open("w+") as out:
-        # Without a token for GitHub nothing can leave this computer.
-        program = subprocess.Popen([sys.executable, "hosted.py"], cwd=ROOT, env=env | ENV | {"GITHUB_TOKEN": "", "GATEWAY_PORT": str(port)}, stdout=out, stderr=out)
+        # Without a connection nothing can leave this computer, although the token of local mode is set.
+        program = subprocess.Popen([sys.executable, "hosted.py"], cwd=ROOT, env=env | ENV | {"GITHUB_REPOS": "tea/app", "GATEWAY_PORT": str(port)}, stdout=out, stderr=out)
         try:
             async with httpx2.AsyncClient(headers=headers(token)) as http:
                 for _ in range(150):
@@ -414,5 +430,5 @@ async def test_the_real_program_starts_answers_and_writes_no_secret(tmp_path):
             program.wait(10)
         out.seek(0)
         written = out.read()
-    assert token not in written and SECRET not in written and "Pass refused" in written
+    assert token not in written and SECRET not in written and ENV["GATEWAY_DATA_KEY"] not in written and "Pass refused" in written
     assert "INFO" not in written  # at that level the HTTP library writes the address of each GitHub request

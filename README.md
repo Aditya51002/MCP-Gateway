@@ -193,26 +193,27 @@ All are optional environment variables. Put them in `env` in the Claude Desktop 
 
 ## Hosted mode
 
-`python hosted.py` runs the gateway over HTTP, for one company and for a backend that signs a pass for each question. Local mode (`server.py`) does not change and needs none of this.
+`python hosted.py` runs the gateway over HTTP, for several companies and for a backend that signs a pass for each question. Each company has its own connection to GitHub. Local mode (`server.py`) does not change and needs none of this.
 
 | | Local | Hosted |
 |---|---|---|
 | Who may use it | You, through Claude Desktop | Whoever holds a valid pass, checked on every request |
 | Tools | All five | `find_actions`, `run_read_action`, `list_connections` |
 | Apps | GitHub and Calendar | GitHub, read-only. The calendar is one person's own, so it is off |
-| Repos | `GITHUB_REPOS`, if set | Only those in the pass **and** in `GITHUB_REPOS` |
-| Limit | 30 actions a minute | 30 actions a minute for each user |
+| Token | `GITHUB_TOKEN` | The company's own, stored encrypted. `GITHUB_TOKEN` and `GITHUB_REPOS` are never used |
+| Repos | `GITHUB_REPOS`, if set | Only those in the pass **and** in the company's connection |
+| Limit | 30 actions a minute | 30 actions a minute for each user of each company |
 
 ### Settings
 
-It does not start without the first three.
+It does not start without the first two.
 
 | Name | Meaning |
 |---|---|
 | `GATEWAY_PASS_SECRET` | At least 32 characters, the same as in the backend. Not the login secret. Make one with `openssl rand -hex 32` |
-| `GATEWAY_ORG_ID` | The id of the one company this gateway serves |
-| `GITHUB_REPOS` | The repos it may read, as `owner/name`, separated by commas |
-| `GITHUB_TOKEN` | The GitHub token. Without it, GitHub is not connected |
+| `GATEWAY_DATA_KEY` | Encrypts the saved tokens. 64 hex characters from `openssl rand -hex 32`, and no other secret. Keep a copy in a safe place, see [If the key is lost](#the-key) |
+| `GATEWAY_DATA_KEY_OLD` | The key from before, only while the key is being changed |
+| `GATEWAY_DB` | The database with the connections. Default: `connections.db` in the private folder (`ONE_MCP_HOME`) |
 | `GATEWAY_HOST` | The address it listens on. Default: `127.0.0.1`, this computer only |
 | `GATEWAY_PORT` | Default: `8200` |
 | `GATEWAY_ALLOWED_HOSTS` | The names callers may use for it, with the port, separated by commas. Default: `GATEWAY_HOST` and `localhost`, both with the port |
@@ -220,6 +221,49 @@ It does not start without the first three.
 It reads them from the environment, not from a file. [.env.example](.env.example) lists them all.
 
 It speaks plain HTTP. Keep it on a private network, never on the open internet: whoever can read the traffic can use a pass until it expires.
+
+### Connections
+
+One command manages them, on the computer and with the user account that run the gateway. There is no way to do it over HTTP. A change counts from the next request on, without a restart.
+
+| Command | What it does |
+|---|---|
+| `python connections.py add <company> github owner/name ...` | Connects a company, or replaces its token and repos. Needs `GATEWAY_DATA_KEY` |
+| `python connections.py list` | Shows companies, repos, dates and key ids. Never a token |
+| `python connections.py disconnect <company> github` | Removes one connection |
+| `python connections.py delete-company <company>` | Removes all connections of a company, and its entries in the action log |
+| `python connections.py change-key` | Encrypts everything again with a new key |
+
+`<company>` is the `orgId` of the pass. `add` asks for the token at a hidden prompt. It is not accepted as an argument or from a pipe, and no command shows it again. Use the same `ONE_MCP_HOME`, `GATEWAY_DB` and `ONE_MCP_DB` as the gateway, if it has them. Make the token as in [step 2](#2-github-token): read-only, and only for the repos of that company.
+
+**What is stored.** An SQLite file that only its owner can read, with one table:
+
+| Column | Content |
+|---|---|
+| `org_id`, `app` | Whose connection, to what. Together they are the primary key |
+| `key_id` | 16 characters that tell which key was used. Made from the key with SHA-256, which does not lead back to it |
+| `token` | 12 random bytes (the nonce), then the token encrypted with AES-256-GCM, from the library `cryptography` |
+| `repos` | The allowed repos as JSON, in lower case |
+| `created_at`, `updated_at` | Dates in UTC |
+
+Company, app, key id and repos are part of the seal. If one of them is changed, or a record is copied to another company, the token does not open, and the company counts as not connected. What the seal cannot show: that somebody put an older record of the **same** company back, for example from a backup.
+
+**What is removed.** The deleted or replaced token is overwritten with zeros in the file, and no side file stays behind. Copies elsewhere are not reached: backups, snapshots, and what a disk keeps of old blocks. So also delete the token on GitHub.
+
+**A disconnect during a request.** A request that is already running may still finish its calls to GitHub, for at most about 20 seconds. Its data is then thrown away, and the answer is `NOT_CONNECTED`.
+
+### The key
+
+**Change it**, for example once a year, or at once if somebody may have seen it:
+
+1. Make a new key: `openssl rand -hex 32`.
+2. Put the new key in `GATEWAY_DATA_KEY` and the one from before in `GATEWAY_DATA_KEY_OLD`. Restart the gateway. Both keys work now, and new connections use the new one.
+3. With the same two settings, run `python connections.py change-key`. Each connection is changed in one step of its own. If the command stops halfway, nothing is lost: run it again.
+4. When it says that you can, remove `GATEWAY_DATA_KEY_OLD` and restart the gateway. Keep the old key as long as you keep backups from before.
+
+If somebody has seen both the key and the database, a new key is not enough: make new tokens on GitHub.
+
+**If the key is lost**, the saved tokens cannot be read by anyone, and there is no way around it. Nothing else is lost. Set a new key, and connect each company again with `add` and a new token. `list`, `disconnect` and `delete-company` work without a key. Keep the key apart from the backups of the database: together they give the tokens away.
 
 ### The pass
 
@@ -243,14 +287,15 @@ A JWT, signed with HS256, sent with every request to `/mcp` as `Authorization: B
 - Every field is needed. Ids have up to 64 letters, digits, `-` or `_`. `aud` is one text, not a list.
 - It may be valid for at most 5 minutes; 2 are enough. The clocks of the two computers may differ by 5 seconds.
 - Anything wrong gets the answer 401, before the rest of the request is read. The reason is not sent, only its kind is written to the error output.
-- Actions or repos the gateway does not offer are ignored, not an error.
+- Actions the gateway does not offer, and repos that are not in the company's connection, are ignored, not an error.
 
 ### Design choices
 
 - **No sessions.** Each request stands alone, so a connection cannot keep the rights of an earlier pass.
-- **The repos are in the pass.** With only a list on the server, each group could read the repos of all others. An error names only the repo that was asked for.
-- **Redirects from GitHub are not followed.** An issue that was moved leads to another repo, maybe one of another group. After renaming a repo, update `GITHUB_REPOS` and the group's setting.
-- **The limit counts for each company and user**, for at most 10,000 people at a time. When that is full, new people wait. Nobody is dropped early, because that would give them a fresh limit.
+- **The repos are in the pass.** With only the company's list, each group could read the repos of all others. An error names only the repo that was asked for.
+- **Redirects from GitHub are not followed.** An issue that was moved leads to another repo, maybe one of another group. After renaming a repo, connect the company again with the new name and update the group's setting.
+- **The token is handed from function to function**, never kept in a variable that requests share. It is read from the database for each try, and once more before the data is handed out.
+- **The limit counts for each company and user**, for at most 10,000 people of a company at a time. When that is full, new people of that company wait. Nobody is dropped early, because that would give them a fresh limit.
 - **A pass can be used more than once** until it expires. All hosted actions only read, so this is accepted. Writing needs more than that.
 
 ## Safety
@@ -304,7 +349,7 @@ The saved scores are in [evals/results](evals/results): `old-search` is before, 
 
 ## Known limits
 
-- **One user, one computer**, or one company in [hosted mode](#hosted-mode). The action limit is kept in memory, so it resets on restart and does not count across several servers.
+- **One user, one computer**, or several companies in [hosted mode](#hosted-mode). The action limit is kept in memory, so it resets on restart and does not count across several servers.
 - **GitHub is read-only and covers issues only.** Pull requests are left out, and issue text is cut at 2,000 characters.
 - **Calendar uses your main calendar only.** It cannot invite people, or change or delete events.
 - **Lists return at most 20 items** and say when there were more.
@@ -319,7 +364,7 @@ The saved scores are in [evals/results](evals/results): `old-search` is before, 
 
 ## Development
 
-The code is `server.py` (the five tools), `hosted.py` (hosted mode), `core.py` (search, checks, log, errors), `connectors/` (one file per app) and `catalog.json` (the setup list). [DEMO.md](DEMO.md) has a 60-90 second demo script.
+The code is `server.py` (the five tools), `hosted.py` (hosted mode), `connections.py` (the companies' connections), `core.py` (search, checks, log, errors), `connectors/` (one file per app) and `catalog.json` (the setup list). [DEMO.md](DEMO.md) has a 60-90 second demo script.
 
 CI runs the tests on Python 3.11 and 3.14, with the exact versions in `requirements.lock`. After you change dependencies in `pyproject.toml`, refresh it:
 

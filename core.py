@@ -8,8 +8,7 @@ import sys
 import time
 from collections import deque
 from contextlib import closing, suppress
-from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
@@ -19,7 +18,7 @@ from pydantic import BaseModel, ValidationError
 
 TIMEOUT = 10.0
 RATE_LIMIT, RATE_WINDOW = 30, 60.0  # in memory, resets on restart
-MAX_CALLERS = 10_000  # people counted at the same time in hosted mode
+MAX_CALLERS = 10_000  # people counted at the same time for one company
 MAX_ITEMS = 20
 # common words to ignore
 STOP = {"the", "and", "for", "with", "from", "that", "this", "all", "my", "me", "to", "of", "a", "an", "in", "on", "is", "it"}
@@ -44,7 +43,7 @@ class Action:
     kind: Literal["read", "write"]
     description: str
     input_model: type[BaseModel]
-    run: Callable[[BaseModel], Awaitable[Any]]
+    run: Callable[..., Awaitable[Any]]  # gets the input, and in hosted mode also the Connection
 
     @property
     def app(self) -> str:
@@ -62,7 +61,15 @@ class Caller:
     expires: float
 
 
-CALLER: ContextVar[Caller | None] = ContextVar("CALLER", default=None)  # for the connectors, set while an action runs
+@dataclass(frozen=True)
+class Connection:
+    """What one hosted request may use of an app. It is handed from function to function and never kept."""
+    token: str = field(repr=False)
+    repos: frozenset[str]  # in the pass and in the company's own connection
+
+
+Load = Callable[[Caller, str], Connection | None]  # the caller's connection to an app, read anew each time
+HOSTED_FIX = "The person who runs the gateway can connect it for the company."
 ACTIONS: dict[str, Action] = {}
 CONNECTORS: dict[str, tuple[Callable[[], str], str]] = {}
 _calls: dict[tuple[str, str] | None, deque[float]] = {}  # None is local mode; the longest idle caller comes first
@@ -119,12 +126,15 @@ def search(query: str, app: str | None = None, caller: Caller | None = None) -> 
     ]
 
 
-def connections(caller: Caller | None = None) -> list[dict]:
+def connections(caller: Caller | None = None, load: Load | None = None) -> list[dict]:
     out, apps = [], {a.app for a in _visible(caller)}
     for app, (status, fix) in CONNECTORS.items():
         if caller and app not in apps:
             continue
-        s = status()
+        if caller:
+            s, fix = "connected" if load and load(caller, app) else "not_connected", HOSTED_FIX
+        else:
+            s = status()
         out.append({"app": app, "status": s} if s == "connected" else {"app": app, "status": s, "fix": fix})
     return out
 
@@ -159,14 +169,25 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS action_log (
 _ADDED = ("org_id", "group_id", "user_id")  # missing in log files from before hosted mode
 
 
+def _log_path() -> Path:
+    if custom := os.environ.get("ONE_MCP_DB"):
+        Path(custom).parent.mkdir(parents=True, exist_ok=True)
+        return Path(custom)
+    return private_home() / "log.db"
+
+
+def forget_company(org_id: str) -> int:
+    """Deletes the log entries of a company."""
+    with closing(sqlite3.connect(_log_path())) as db, db:
+        db.execute("PRAGMA secure_delete = ON")
+        if "org_id" not in {row[1] for row in db.execute("PRAGMA table_info(action_log)")}:
+            return 0
+        return db.execute("DELETE FROM action_log WHERE org_id = ?", (org_id,)).rowcount
+
+
 def _log(tool: str, action_id: str | None, code: str | None, started: float, caller: Caller | None) -> None:
     try:
-        if custom := os.environ.get("ONE_MCP_DB"):
-            path = Path(custom)
-            path.parent.mkdir(parents=True, exist_ok=True)
-        else:
-            path = private_home() / "log.db"
-        with closing(sqlite3.connect(path)) as db, db:
+        with closing(sqlite3.connect(_log_path())) as db, db:
             db.execute(_SCHEMA)
             there = {row[1] for row in db.execute("PRAGMA table_info(action_log)")}
             for column in _ADDED:
@@ -183,13 +204,12 @@ def _log(tool: str, action_id: str | None, code: str | None, started: float, cal
         print(f"action log failed: {type(e).__name__}", file=sys.stderr)
 
 
-async def run_action(kind: Literal["read", "write"], action_id: Any, raw: Any, caller: Caller | None = None) -> dict:
+async def run_action(kind: Literal["read", "write"], action_id: Any, raw: Any, caller: Caller | None = None, load: Load | None = None) -> dict:
     started = time.monotonic()
     action = ACTIONS.get(action_id) if isinstance(action_id, str) else None  # don't log unknown ids
     code = None
-    token = CALLER.set(caller)
     try:
-        return await _run(kind, action, raw, caller)
+        return await _run(kind, action, raw, caller, load)
     except GatewayError as e:
         code = e.code
         raise
@@ -197,7 +217,6 @@ async def run_action(kind: Literal["read", "write"], action_id: Any, raw: Any, c
         code = "APP_ERROR"
         raise GatewayError("APP_ERROR", "The gateway hit an unexpected problem checking or running this action.", True)
     finally:
-        CALLER.reset(token)
         _log(f"run_{kind}_action", action.id if action else None, code, started, caller)
 
 
@@ -206,8 +225,9 @@ def _count_call(caller: Caller | None) -> None:
     now = time.monotonic()
     while _calls and now - _calls[first := next(iter(_calls))][-1] > RATE_WINDOW:
         del _calls[first]
-    if key not in _calls and len(_calls) >= MAX_CALLERS:  # dropping someone else would give them a fresh limit
-        raise GatewayError("RATE_LIMITED", "Too many people are using this gateway. Wait a minute and retry.", True)
+    # Dropping someone else would give them a fresh limit. Counted for each company, so a busy one does not shut out the others.
+    if caller and key not in _calls and len(_calls) >= MAX_CALLERS and sum(k is not None and k[0] == caller.org_id for k in _calls) >= MAX_CALLERS:
+        raise GatewayError("RATE_LIMITED", "Too many people of this company are using the gateway. Wait a minute and retry.", True)
     mine = _calls.get(key, deque())
     while mine and now - mine[0] > RATE_WINDOW:
         mine.popleft()
@@ -218,7 +238,21 @@ def _count_call(caller: Caller | None) -> None:
     _calls[key] = mine  # last in line again
 
 
-async def _run(kind: str, action: Action | None, raw: Any, caller: Caller | None) -> dict:
+async def _run_for_company(action: Action, args: BaseModel, caller: Caller, load: Load | None) -> Any:
+    """Hosted mode: with the company's own connection or not at all, never with the settings of local mode."""
+    async def connection() -> Connection:
+        found = await asyncio.to_thread(load, caller, action.app) if load else None
+        if found is None:
+            raise GatewayError("NOT_CONNECTED", f"{action.app} is not connected for this company. {HOSTED_FIX}", nothing_changed=True)
+        return found
+    used = await connection()
+    data = await asyncio.wait_for(action.run(args, used), TIMEOUT)
+    if await connection() != used:  # disconnected or changed while it ran: what was read is not handed out
+        raise GatewayError("NOT_CONNECTED", f"The {action.app} connection was changed during this request. Try again.", True)
+    return data
+
+
+async def _run(kind: str, action: Action | None, raw: Any, caller: Caller | None, load: Load | None) -> dict:
     if action is None or (caller and action.id not in caller.actions):
         raise GatewayError("UNKNOWN_ACTION", "No such action. Use find_actions to get valid action ids.")
     if action.kind != kind:
@@ -230,13 +264,13 @@ async def _run(kind: str, action: Action | None, raw: Any, caller: Caller | None
         raise GatewayError("INVALID_INPUT", f"Invalid input for {action.id}. Check: {fields}. find_actions shows the schema.")
     _count_call(caller)
     status, fix = CONNECTORS[action.app]
-    if (s := status()) != "connected":
+    if not caller and (s := status()) != "connected":
         raise GatewayError("NOT_CONNECTED", f"{action.app} is {s.replace('_', ' ')}. {fix}")
 
     last: GatewayError | None = None
     for _ in range(2 if kind == "read" else 1):  # never retry writes
         try:
-            data = await asyncio.wait_for(action.run(args), TIMEOUT)
+            data = await (_run_for_company(action, args, caller, load) if caller else asyncio.wait_for(action.run(args), TIMEOUT))
             last = None
             break
         except (asyncio.TimeoutError, httpx2.TimeoutException):

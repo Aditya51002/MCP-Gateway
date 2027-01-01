@@ -1,6 +1,7 @@
 """Hosted mode: the gateway over HTTP, for several companies. Start it with: python hosted.py
 
-Every HTTP request needs its own pass, signed by the backend. Company, group, user, actions and repos
+Every HTTP request needs its own pass, signed by the backend. There are two kinds: one for a question, to read from the apps (/mcp), and
+one to manage a company's connection (/connections, see manage.py). Neither works in place of the other. Company, group, user, actions and repos
 come only from that pass, and the token only from the connection of that company. There are no sessions, so nothing of an earlier pass can remain.
 """
 import asyncio
@@ -23,6 +24,7 @@ from starlette.datastructures import Headers
 from starlette.responses import Response
 
 import core
+import manage
 from connections import ID, Store, read_keys, store_path
 from connectors import github
 from core import Caller, GatewayError, Load
@@ -30,6 +32,7 @@ from server import READ, _err, _ok
 
 ISSUER, AUDIENCE, ALGORITHM = "collix-backend", "mcp-gateway", "HS256"
 MAX_LIFETIME = 300  # seconds
+MANAGE_AUDIENCE, MANAGE_MAX_LIFETIME = "mcp-gateway-connections", 60
 LEEWAY = 5  # seconds the two computers' clocks may differ
 MAX_BODY = 64 * 1024
 MIN_SECRET = 32
@@ -48,6 +51,16 @@ class Pass(BaseModel):
     userId: Id
     actions: list[Annotated[str, Field(max_length=100)]] = Field(max_length=100)
     repos: list[Repo] = Field(max_length=100)
+    iat: int
+    nbf: int
+    exp: int
+
+
+class ManagePass(BaseModel):
+    """To manage the connection of one company, for one action."""
+    model_config = ConfigDict(strict=True)
+    orgId: Id
+    action: str
     iat: int
     nbf: int
     exp: int
@@ -81,13 +94,18 @@ def load_settings() -> Settings:
     return Settings(secret, keys, host, int(port), re.split(r"[,\s]+", allowed_hosts))
 
 
-def read_pass(token: str, settings: Settings) -> Caller:
+def _verified(token: str, settings: Settings, kind: type[Pass] | type[ManagePass], audience: str, max_lifetime: int) -> Any:
     """Raises if anything about the pass is wrong."""
-    claims = jwt.decode(token, settings.secret, algorithms=[ALGORITHM], issuer=ISSUER, audience=AUDIENCE, leeway=LEEWAY,
+    claims = jwt.decode(token, settings.secret, algorithms=[ALGORITHM], issuer=ISSUER, audience=audience, leeway=LEEWAY,
                         options={"require": ["iss", "aud", "iat", "nbf", "exp"], "strict_aud": True})
-    p = Pass.model_validate(claims)
-    if p.exp - min(p.iat, p.nbf) > MAX_LIFETIME:
+    p = kind.model_validate(claims)
+    if p.exp - min(p.iat, p.nbf) > max_lifetime:
         raise ValueError("valid for too long")
+    return p
+
+
+def read_pass(token: str, settings: Settings) -> Caller:
+    p = _verified(token, settings, Pass, AUDIENCE, MAX_LIFETIME)
     return Caller(p.orgId, p.groupId, p.userId, actions=HOSTED_ACTIONS & set(p.actions),
                   repos=frozenset(r.lower() for r in p.repos), expires=p.exp + LEEWAY)
 
@@ -108,11 +126,18 @@ class PassGate:
             kind, _, token = header.partition(" ")
             if kind.lower() != "bearer":
                 raise ValueError("not a bearer pass")
-            caller = read_pass(token, self.settings)
+            if managing := scope["path"].startswith(manage.PATH):
+                p = _verified(token, self.settings, ManagePass, MANAGE_AUDIENCE, MANAGE_MAX_LIFETIME)
+                if p.action != manage.ACTIONS.get((scope["method"], scope["path"])):
+                    raise ValueError("for another action")
+            else:
+                caller = read_pass(token, self.settings)
         except Exception as e:  # only the kind of error: its text can quote the pass
             logger.warning("Pass refused (%s)", type(e).__name__)
             # Closing keeps a refused caller from sending the rest of a large body.
             return await Response("A valid pass is required.", 401, {"WWW-Authenticate": "Bearer", "Connection": "close"})(scope, receive, send)
+        if managing:
+            return await manage.app({**scope, "action": p.action, "org_id": p.orgId, "expires": p.exp + LEEWAY, "store": self.store}, receive, send)
         await self.app({**scope, "caller": caller, "load": self.store.load}, receive, send)
 
 

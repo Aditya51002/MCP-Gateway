@@ -26,6 +26,7 @@ from core import Caller, Connection, GatewayError
 ID = r"^[A-Za-z0-9_-]{1,64}$"
 APPS = ("github",)
 KEY, OLD_KEY = "GATEWAY_DATA_KEY", "GATEWAY_DATA_KEY_OLD"
+TOKEN = r"[A-Za-z0-9_]{8,255}"
 NONCE = 12  # bytes, new and random for every record that is written
 logger = logging.getLogger("gateway")
 
@@ -71,6 +72,19 @@ def _bound_to(org_id: str, app: str, key_id: str, repos: str) -> bytes:
     return json.dumps(["connection-1", org_id, app, key_id, repos]).encode()
 
 
+def _version(sealed: bytes | str | None) -> str | None:
+    """Another one after every change, because each record is sealed with a new nonce. It tells nothing about the token."""
+    return None if sealed is None else hashlib.sha256(sealed.encode() if isinstance(sealed, str) else sealed).hexdigest()[:16]
+
+
+def _names(repos: str) -> list[str]:
+    """Of a record that may be damaged."""
+    try:
+        return [name for name in json.loads(repos) if is_repo(name)]
+    except (ValueError, TypeError, AttributeError):
+        return []
+
+
 class Store:
     """The connections of all companies. Nothing is kept in memory, so a change by a command counts from the next request on."""
 
@@ -103,33 +117,66 @@ class Store:
             logger.warning("The %s connection of company %s cannot be read (%s)", app, org_id, type(e).__name__)
             return None
 
-    def load(self, caller: Caller, app: str) -> Connection | None:
-        """The connection of the caller's company, with only the repos that the pass allows too."""
+    def connection(self, org_id: str, app: str) -> Connection | None:
+        """With all repos of the company."""
         try:
             with self._db() as db:
-                row = db.execute("SELECT key_id, token, repos FROM connections WHERE org_id = ? AND app = ?", (caller.org_id, app)).fetchone()
+                row = db.execute("SELECT key_id, token, repos FROM connections WHERE org_id = ? AND app = ?", (org_id, app)).fetchone()
         except sqlite3.Error as e:
             logger.warning("The connections cannot be read (%s)", type(e).__name__)
             raise GatewayError("APP_ERROR", "The gateway could not read its connections.", True) from None
-        token = self._open(caller.org_id, app, *row) if row else None
-        return Connection(token, caller.repos & set(json.loads(row[2]))) if token else None
+        token = self._open(org_id, app, *row) if row else None
+        return Connection(token, frozenset(json.loads(row[2]))) if token else None
+
+    def load(self, caller: Caller, app: str) -> Connection | None:
+        """The connection of the caller's company, with only the repos that the pass allows too."""
+        found = self.connection(caller.org_id, app)
+        return Connection(found.token, caller.repos & found.repos) if found else None
+
+    def status(self, org_id: str, app: str) -> dict:
+        """What an admin may see. Never the token."""
+        with self._db() as db:
+            row = db.execute("SELECT key_id, token, repos, updated_at FROM connections WHERE org_id = ? AND app = ?", (org_id, app)).fetchone()
+        if row is None:
+            return {"status": "not_connected", "repos": [], "updatedAt": None, "version": None}
+        *record, updated = row
+        return {"status": "connected" if self._open(org_id, app, *record) else "unreadable", "repos": _names(record[2]),
+                "updatedAt": updated, "version": _version(record[1])}
 
     def add(self, org_id: str, app: str, token: str, repos: list[str]) -> None:
         """Saves the connection, in place of an earlier one."""
+        with self._db() as db:
+            self._write(db, org_id, app, token, repos)
+
+    def _write(self, db: sqlite3.Connection, org_id: str, app: str, token: str, repos: list[str]) -> None:
         listed = json.dumps(sorted({r.lower() for r in repos}))
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        db.execute("INSERT INTO connections VALUES (?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET key_id = excluded.key_id, token = excluded.token, "
+                   "repos = excluded.repos, updated_at = excluded.updated_at", (org_id, app, *self._seal(org_id, app, token, listed), listed, now, now))
+
+    def replace(self, org_id: str, app: str, repos: list[str], version: str | None, token: str | None = None) -> list[str]:
+        """Saves only if the connection still has this version, None for no connection. So of two people who change it at the same time,
+        one is told. Without a token the stored one stays. Returns the repos from before."""
         with self._db() as db:
-            db.execute("INSERT INTO connections VALUES (?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET key_id = excluded.key_id, token = excluded.token, "
-                       "repos = excluded.repos, updated_at = excluded.updated_at", (org_id, app, *self._seal(org_id, app, token, listed), listed, now, now))
+            db.execute("BEGIN IMMEDIATE")  # nobody else writes between the check and the change
+            row = db.execute("SELECT key_id, token, repos FROM connections WHERE org_id = ? AND app = ?", (org_id, app)).fetchone()
+            if _version(row and row[1]) != version:
+                raise GatewayError("CHANGED", "The connection was changed in the meantime. Nothing was saved.")
+            token = token or (self._open(org_id, app, *row) if row else None)
+            if token is None:
+                raise GatewayError("NOT_CONNECTED", f"{app} is not connected for this company.")
+            self._write(db, org_id, app, token, repos)
+            return _names(row[2]) if row else []
 
     def rows(self) -> list[tuple]:
         """Everything but the tokens."""
         with self._db() as db:
             return db.execute("SELECT org_id, app, key_id, repos, created_at, updated_at FROM connections ORDER BY org_id, app").fetchall()
 
-    def remove(self, org_id: str, app: str | None = None) -> int:
+    def remove(self, org_id: str, app: str | None = None) -> list[list[str]]:
+        """Returns the repos of each connection that was removed."""
         with self._db() as db:
-            return db.execute("DELETE FROM connections WHERE org_id = ? AND app = coalesce(?, app)", (org_id, app)).rowcount
+            return [_names(repos) for repos, in db.execute("DELETE FROM connections WHERE org_id = ? AND app = coalesce(?, app) RETURNING repos", (org_id, app)).fetchall()]
 
     def change_key(self) -> tuple[int, int]:
         """Encrypts again what is not under the first key. Each record is one transaction: stopped halfway, every record is whole, under the
@@ -165,7 +212,7 @@ def _ask_for_token() -> str:
             token = getpass.getpass("GitHub token (it stays hidden): ").strip()
         except (getpass.GetPassWarning, EOFError):
             raise SystemExit("The token can only be typed in a terminal, where it stays hidden.") from None
-    if not re.fullmatch(r"[A-Za-z0-9_]{8,255}", token):
+    if not re.fullmatch(TOKEN, token):
         raise SystemExit("This is not a GitHub token. Nothing was saved.")
     return token
 
@@ -206,7 +253,7 @@ def main() -> None:
             raise SystemExit(f"{a.company} has no {a.app} connection.")
         print(f"Removed. Also delete the token on {a.app}, so that no copy of it works.")
     elif a.command == "delete-company":
-        print(f"Removed {store.remove(a.company)} connections and {core.forget_company(a.company)} log entries of {a.company}.")
+        print(f"Removed {len(store.remove(a.company))} connections and {core.forget_company(a.company)} log entries of {a.company}.")
     else:
         changed, left = store.change_key()
         print(f"Changed: {changed}. Not under the new key: {left}.")

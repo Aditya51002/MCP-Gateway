@@ -112,6 +112,19 @@ async def get_issue(a: GetIssue, connection: Connection | None = None) -> dict:
     return _issue(i) | {"body": body[:BODY_MAX], "body_truncated": len(body) > BODY_MAX}
 
 
+async def check(repo: str, connection: Connection) -> Literal["works", "no_access", "token_refused", "unreachable"]:
+    """One small read, to tell an admin whether the token can read the issues of this repo."""
+    try:
+        await _get(f"/repos/{repo}/issues", connection, {"state": "all", "per_page": 1})
+        return "works"
+    except GatewayError as e:
+        if e.code == "NOT_CONNECTED":
+            return "token_refused"
+        return "unreachable" if e.retryable else "no_access"  # retryable: also when GitHub asks to wait
+    except httpx2.HTTPError:
+        return "unreachable"
+
+
 ACTIONS = [
     Action("github.list_issues", "read", "List the issues in a GitHub repository: open bugs, feature requests and other tasks, or closed ones, or all of them. Use it to browse or count many issues at once. Pull requests are left out.", ListIssues, list_issues),
     Action("github.get_issue", "read", "Get one GitHub issue when you know its number (for example 42): its title, status, labels, author and full text. Use it to read a single issue.", GetIssue, get_issue),

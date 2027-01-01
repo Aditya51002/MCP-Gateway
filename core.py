@@ -59,6 +59,7 @@ class Caller:
     actions: frozenset[str]
     repos: frozenset[str]  # "owner/name" in lower case
     expires: float
+    tools: frozenset[str] = frozenset()  # "server/tool" of the company's own servers
 
 
 @dataclass(frozen=True)

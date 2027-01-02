@@ -19,7 +19,7 @@ dev = ["pytest"]
 evals = ["anthropic"]
 
 [tool.setuptools]
-py-modules = ["server", "core", "hosted", "connections", "manage"]
+py-modules = ["server", "core", "hosted", "connections", "manage", "outside", "schema_check"]
 packages = ["connectors"]
 
 [tool.pytest.ini_options]

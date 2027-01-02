@@ -83,7 +83,7 @@ def headers(token):
     return {"Authorization": f"Bearer {token}"}
 
 
-async def call(http, token, tool="run_read_action", **args):
+async def call(http, token, tool="run_read_action", /, **args):
     """One tool call as one HTTP request, without any greeting before it."""
     r = await http.post("/mcp", headers=headers(token) | {"Accept": "application/json, text/event-stream"},
                         json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}})
@@ -173,13 +173,13 @@ async def test_the_longest_allowed_pass_works():
 
 # ---- rights ----
 
-async def test_only_three_tools_and_what_the_pass_allows():
+async def test_only_four_tools_and_what_the_pass_allows():
     everything = [*READS, "calendar.list_events", "calendar.create_event", "made.up"]
     async with gateway() as http:
         http.headers.update(headers(signed(actions=everything)))
         async with Client(streamable_http_client(URL, http_client=http)) as c:
             tools = {t.name: t for t in (await c.list_tools()).tools}
-            assert set(tools) == {"find_actions", "run_read_action", "list_connections"}
+            assert set(tools) == {"find_actions", "run_read_action", "run_server_tool", "list_connections"}
             assert all("ctx" not in t.input_schema["properties"] for t in tools.values())
         found = await call(http, signed(actions=everything), "find_actions", query="list create events issues calendar")
         assert {a["id"] for a in found["actions"]} == set(READS)
@@ -421,7 +421,7 @@ async def test_the_real_program_starts_answers_and_writes_no_secret(tmp_path):
                     except httpx2.TransportError:
                         await asyncio.sleep(0.1)
                 async with Client(streamable_http_client(f"http://127.0.0.1:{port}/mcp", http_client=http)) as c:
-                    assert len((await c.list_tools()).tools) == 3
+                    assert len((await c.list_tools()).tools) == 4
                     r = await c.call_tool("run_read_action", {"action_id": "github.list_issues", "input": {"owner": "tea", "repo": "app"}})
                     assert json.loads(r.content[0].text)["error"]["code"] == "NOT_CONNECTED"
                 assert (await http.post(f"http://127.0.0.1:{port}/mcp", headers=headers("wrong-" + token))).status_code == 401

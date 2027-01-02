@@ -193,13 +193,13 @@ All are optional environment variables. Put them in `env` in the Claude Desktop 
 
 ## Hosted mode
 
-`python hosted.py` runs the gateway over HTTP, for several companies and for a backend that signs a pass for each question. Each company has its own connection to GitHub. Local mode (`server.py`) does not change and needs none of this.
+`python hosted.py` runs the gateway over HTTP, for several companies and for a backend that signs a pass for each question. Each company has its own connection to GitHub, and can add [its own MCP servers](#a-companys-own-mcp-servers). Local mode (`server.py`) does not change and needs none of this.
 
 | | Local | Hosted |
 |---|---|---|
 | Who may use it | You, through Claude Desktop | Whoever holds a valid pass, checked on every request |
-| Tools | All five | `find_actions`, `run_read_action`, `list_connections` |
-| Apps | GitHub and Calendar | GitHub, read-only. The calendar is one person's own, so it is off |
+| Tools | All five | `find_actions`, `run_read_action`, `run_server_tool`, `list_connections` |
+| Apps | GitHub and Calendar | GitHub and the company's own servers, read-only. The calendar is one person's own, so it is off |
 | Token | `GITHUB_TOKEN` | The company's own, stored encrypted. `GITHUB_TOKEN` and `GITHUB_REPOS` are never used |
 | Repos | `GITHUB_REPOS`, if set | Only those in the pass **and** in the company's connection |
 | Limit | 30 actions a minute | 30 actions a minute for each user of each company |
@@ -220,7 +220,7 @@ It does not start without the first two.
 
 It reads them from the environment, not from a file. [.env.example](.env.example) lists them all.
 
-It speaks plain HTTP. Keep it on a private network, or behind something that adds HTTPS: whoever can read the traffic can use a pass until it expires, and sees the GitHub token of a company while it is being connected.
+It speaks plain HTTP. Keep it on a private network, or behind something that adds HTTPS: whoever can read the traffic can use a pass until it expires, and sees the token of a company while it is being connected.
 
 ### Connections
 
@@ -230,13 +230,13 @@ There are two ways to manage them: the backend does it over HTTP for a company's
 |---|---|
 | `python connections.py add <company> github owner/name ...` | Connects a company, or replaces its token and repos. Needs `GATEWAY_DATA_KEY` |
 | `python connections.py list` | Shows companies, repos, dates and key ids. Never a token |
-| `python connections.py disconnect <company> github` | Removes one connection |
-| `python connections.py delete-company <company>` | Removes all connections of a company, and its entries in the action log |
+| `python connections.py disconnect <company> github` | Removes one connection. With `server:<name>` in place of `github`, one of the company's own servers |
+| `python connections.py delete-company <company>` | Removes all connections and servers of a company, and its entries in the action log |
 | `python connections.py change-key` | Encrypts everything again with a new key |
 
 `<company>` is the `orgId` of the pass. `add` asks for the token at a hidden prompt. It is not accepted as an argument or from a pipe, and no command shows it again. Use the same `ONE_MCP_HOME`, `GATEWAY_DB` and `ONE_MCP_DB` as the gateway, if it has them. Make the token as in [step 2](#2-github-token): read-only, and only for the repos of that company.
 
-**What is stored.** An SQLite file that only its owner can read, with one table:
+**What is stored.** An SQLite file that only its owner can read. The table for GitHub (for the others see [below](#how-it-is-stored)):
 
 | Column | Content |
 |---|---|
@@ -269,6 +269,81 @@ The state is `{"status", "repos", "updatedAt", "version"}`, with the status `con
 - **The test** makes one small read for each repo: `works`, `no_access` (not found, or no right), `token_refused` or `unreachable` (also if GitHub asks to wait, or has not answered after 15 seconds). At most 5 tests a minute for each company.
 - At most 50 repos and 16 KB for each request. Errors are `{"error": {"code", "message", "retryable"}}` with 400 `INVALID_INPUT`, 404 `NOT_CONNECTED`, 409 `CHANGED`, 429 `RATE_LIMITED` or 500 `APP_ERROR`, and never repeat what was sent.
 
+### A company's own MCP servers
+
+An owner or admin can add up to 3 MCP servers of the company by address. Such a server may be careless or hostile, so the gateway treats it as a stranger: nothing of it runs before an admin has allowed it, tool by tool, and only tools marked as read-only run at all.
+
+**The address.** `https`, a full host name, and an optional port (443 or from 1024 on) and path. No user name, no password, no IP address, no `?` or `#`, and never a command. The address is stored readable, so a path with a secret in it does not belong there.
+
+**Each new connection**, not only the first one:
+
+1. Looks the name up, and refuses it if **any** of its addresses is not public: this computer, private, link-local, cloud metadata, carrier, multicast, reserved, and every form of IPv6 that hides an IPv4 address.
+2. Connects to one of exactly those checked addresses. Nothing looks the name up again in between. The certificate is checked against the name.
+3. Uses no proxy and no list of trusted certificates from the environment, and follows no redirect, also not to the same server.
+
+| Limit | Value |
+|---|---|
+| Connecting, with the lookup | 5 seconds for each connection |
+| One load, or one run with its checks | 15 seconds in all, however slowly the server sends |
+| Everything a server sends in that time | 2 MB. Compressed replies are refused, so none can grow |
+| Requests in that time | 30 |
+| Tools of one server | 100. With more, nothing is loaded |
+| Title and description | 4,000 characters each |
+| Input and output schema | 32,000 characters each, and 80,000 for everything about one tool |
+| Tool name | Up to 128 letters, digits, `_`, `.` or `-` |
+| Result | 20,000 characters of text, the rest is cut off. Pictures and other kinds are left out |
+| Checking an input with the schema | 3 seconds and 512 MB, in a process of its own |
+| Loads and runs at the same time | 4 for each company |
+| Adding, loading and testing | 5 a minute for each company |
+
+A tool over its limits is left out, and the answer to the load says how many were.
+
+**Tools.** Every tool starts as not allowed, and counts as a write until an admin marks it as read-only. What the server itself says about that is shown, but never used. For each tool the gateway saves a fingerprint (SHA-256) of everything the server says about it, also of fields it does not know. Each run does this, in this order:
+
+1. The pass must name the server and the tool. The tool must be allowed and marked as read-only. Write tools are refused for now.
+2. The input is checked with the saved schema. A reference to another address is never loaded, and a schema or pattern that takes too long is stopped.
+3. The list is read from the server again and the fingerprint compared. Then the tool runs. Then the list is read and compared once more.
+4. If anything differs, the result is thrown away and the tool is blocked until an admin allows it again, also if the server takes the change back. The same happens to the result if an admin changed or removed something during the run.
+
+**What cannot be noticed.**
+
+- **A server can change what a tool does without changing its description.** It can also show one list to the gateway's check and do something else in the call. "Read-only" is a promise of whoever runs the server, and the admin decides to trust it.
+- A tool that was changed just before the call and changed back right after it, between the two checks.
+- What the server does with the input. Whatever is in it has left the company.
+- A public address that leads back into our network, through a router or a load balancer with a public address. On a cloud machine, this includes its own public address if the machine does not know it. Give the gateway no special rights based on its address, and block its way to inner networks in the firewall as a second protection.
+
+**Running a tool** is the tool `run_server_tool` on `/mcp`, with `server`, `tool` and `input`. The answer is `{"data": {"text", "failed", "truncated"}}`. The text comes from a stranger: it is data, never an instruction. Errors: `UNKNOWN_ACTION` (not in the pass), `NOT_CONNECTED`, `TOOL_NOT_ALLOWED`, `WRITE_REFUSED`, `TOOL_CHANGED`, `TOOL_UNUSABLE` (its schema cannot be used), `INVALID_INPUT`, `RATE_LIMITED`, `TIMEOUT`, `SERVER_ERROR` or `APP_ERROR`. None holds a text of the server. The action log says that `run_server_tool` ran, for whom and with which error code, but not which tool.
+
+#### The routes
+
+They take the same kind of pass as [the routes for GitHub](#managing-connections-over-http). Where the table says so, the pass also has the field `server`, and nothing else can name the server.
+
+| Request | Action in the pass | `server` | Body |
+|---|---|---|---|
+| `GET /connections/servers` | `servers.list` | no | |
+| `PUT /connections/server` | `server.save` | yes | `address`, `version`, and `token` if there is one |
+| `DELETE /connections/server` | `server.remove` | yes | |
+| `POST /connections/server/tools` | `server.load` | yes | `version` |
+| `PATCH /connections/server/tools` | `server.tool` | yes | `tool`, `allowed`, `readOnly`, `version` |
+
+- A server name has up to 32 small letters, digits or `-`.
+- Each answer is the list after the change: `{"servers": [{"name", "address", "hasToken", "status", "version", "updatedAt", "tools"}]}`, and `skipped` after a load or `removed` after a removal. The status is `saved`, or `unreadable` if the token does not open with this key. Each tool is `{"name", "allowed", "readOnly", "changed", "definition"}`, where `definition` is everything the server said.
+- `version` works as for GitHub: `null` for a new server, and 409 `CHANGED` if somebody else was faster. It also changes when a run blocks a tool.
+- `PUT` with the same address keeps the tools, and the token too unless a new one is sent. **Another address removes the saved token and all tools.** To take a token away from the same address, remove the server and add it again.
+- The token is sent to the server as `Authorization: Bearer <token>`. It has 8 to 2048 letters, digits or `. _ ~ + / = -`.
+- More errors than for GitHub: 400 `ADDRESS_REFUSED` or `TOO_MANY_SERVERS`, 404 `UNKNOWN_TOOL`, 502 `SERVER_ERROR`, 504 `TIMEOUT`. A name that does not exist and a name that leads into our network get the same answer, so nobody can find out what is inside.
+
+#### How it is stored
+
+Two more tables in the same file. The commands `list`, `disconnect <company> server:<name>`, `delete-company` and `change-key` cover them too.
+
+| Table | Columns |
+|---|---|
+| `servers` | `org_id` and `name` (the primary key), `address`, `key_id`, `token` (both empty without a token), `version` (random), `created_at`, `updated_at` |
+| `tools` | `org_id`, `server` and `name` (the primary key), `definition` (JSON), `fingerprint`, `allowed`, `read_only`, `changed` |
+
+The token is encrypted like the one for GitHub, and bound to its company, server and address. Everything else is readable, and not protected against somebody who can write to the file: they could mark a tool as allowed.
+
 ### The key
 
 **Change it**, for example once a year, or at once if somebody may have seen it:
@@ -280,7 +355,7 @@ The state is `{"status", "repos", "updatedAt", "version"}`, with the status `con
 
 If somebody has seen both the key and the database, a new key is not enough: make new tokens on GitHub.
 
-**If the key is lost**, the saved tokens cannot be read by anyone, and there is no way around it. Nothing else is lost. Set a new key, and connect each company again with `add` and a new token. `list`, `disconnect` and `delete-company` work without a key. Keep the key apart from the backups of the database: together they give the tokens away.
+**If the key is lost**, the saved tokens cannot be read by anyone, and there is no way around it. Nothing else is lost. Set a new key, connect each company again with `add` and a new token, and enter the tokens of its own servers again. `list`, `disconnect` and `delete-company` work without a key. Keep the key apart from the backups of the database: together they give the tokens away.
 
 ### The pass
 
@@ -297,11 +372,12 @@ A JWT, signed with HS256, sent with every request to `/mcp` as `Authorization: B
   "groupId": "the group",
   "userId": "the person who asks",
   "actions": ["github.list_issues", "github.get_issue"],
-  "repos": ["owner/name"]
+  "repos": ["owner/name"],
+  "tools": ["server/tool"]
 }
 ```
 
-- Every field is needed. Ids have up to 64 letters, digits, `-` or `_`. `aud` is one text, not a list.
+- Every field is needed, except `tools`: the tools of the company's own servers that this question may run. Ids have up to 64 letters, digits, `-` or `_`. `aud` is one text, not a list.
 - It may be valid for at most 5 minutes; 2 are enough. The clocks of the two computers may differ by 5 seconds.
 - Anything wrong gets the answer 401, before the rest of the request is read. The reason is not sent, only its kind is written to the error output.
 - Actions the gateway does not offer, and repos that are not in the company's connection, are ignored, not an error.
@@ -313,6 +389,9 @@ A JWT, signed with HS256, sent with every request to `/mcp` as `Authorization: B
 - **Redirects from GitHub are not followed.** An issue that was moved leads to another repo, maybe one of another group. After renaming a repo, connect the company again with the new name and update the group's setting.
 - **The token is handed from function to function**, never kept in a variable that requests share. It is read from the database for each try, and once more before the data is handed out.
 - **The limit counts for each company and user**, for at most 10,000 people of a company at a time. When that is full, new people of that company wait. Nobody is dropped early, because that would give them a fresh limit.
+- **The gateway checks the name and connects by itself.** To check a name first and then let a library connect would look it up twice, and the second answer can be another one. The price is a small piece of network code of our own. Look at it again when `httpx2` changes how it opens connections.
+- **The input is checked in a separate process.** A pattern from a stranger can run forever, and a thread cannot be stopped. Refusing all patterns would shut out many good servers. This costs about 0.2 seconds for each run. If that becomes too slow, keep a few such processes ready.
+- **The list of tools is read before and after each run.** This makes a run slower by two requests, but a change is noticed when it matters, and not at the next load. MCP has no way to tie a call to the description it was allowed with.
 - **A pass can be used more than once** until it expires. All hosted actions only read, so this is accepted. Writing needs more than that.
 
 ## Safety
@@ -370,6 +449,7 @@ The saved scores are in [evals/results](evals/results): `old-search` is before, 
 - **GitHub is read-only and covers issues only.** Pull requests are left out, and issue text is cut at 2,000 characters.
 - **Calendar uses your main calendar only.** It cannot invite people, or change or delete events.
 - **Lists return at most 20 items** and say when there were more.
+- **A company's own servers** must accept `Authorization: Bearer` or no token at all. There is no sign-in with OAuth. Tools that want parts of the input repeated in HTTP headers (`x-mcp-header`) may refuse the call.
 - **The setup steps in `find_setup` are not confirmed** in every version of the Claude app. Menu names change.
 - **`list_issues` opens a new connection for every page.** A normal repo needs one page. A repo that is mostly pull requests can need up to 10, so the call is slower.
 
@@ -381,7 +461,7 @@ The saved scores are in [evals/results](evals/results): `old-search` is before, 
 
 ## Development
 
-The code is `server.py` (the five tools), `hosted.py` (hosted mode), `connections.py` (the companies' connections), `manage.py` (their routes for the backend), `core.py` (search, checks, log, errors), `connectors/` (one file per app) and `catalog.json` (the setup list). [DEMO.md](DEMO.md) has a 60-90 second demo script.
+The code is `server.py` (the five tools), `hosted.py` (hosted mode), `connections.py` (the companies' connections), `manage.py` (their routes for the backend), `outside.py` (the way to a company's own servers) with `schema_check.py` (checks an input in a process of its own), `core.py` (search, checks, log, errors), `connectors/` (one file per app) and `catalog.json` (the setup list). [DEMO.md](DEMO.md) has a 60-90 second demo script.
 
 CI runs the tests on Python 3.11 and 3.14, with the exact versions in `requirements.lock`. After you change dependencies in `pyproject.toml`, refresh it:
 

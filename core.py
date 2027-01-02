@@ -69,7 +69,7 @@ class Connection:
 
 
 Load = Callable[[Caller, str], Connection | None]  # the caller's connection to an app, read anew each time
-HOSTED_FIX = "The person who runs the gateway can connect it for the company."
+HOSTED_FIX = "An owner or admin of the company can connect it in the admin console, under Integrations."
 ACTIONS: dict[str, Action] = {}
 CONNECTORS: dict[str, tuple[Callable[[], str], str]] = {}
 _calls: dict[tuple[str, str] | None, deque[float]] = {}  # None is local mode; the longest idle caller comes first

@@ -220,11 +220,11 @@ It does not start without the first two.
 
 It reads them from the environment, not from a file. [.env.example](.env.example) lists them all.
 
-It speaks plain HTTP. Keep it on a private network, never on the open internet: whoever can read the traffic can use a pass until it expires.
+It speaks plain HTTP. Keep it on a private network, or behind something that adds HTTPS: whoever can read the traffic can use a pass until it expires, and sees the GitHub token of a company while it is being connected.
 
 ### Connections
 
-One command manages them, on the computer and with the user account that run the gateway. There is no way to do it over HTTP. A change counts from the next request on, without a restart.
+There are two ways to manage them: the backend does it over HTTP for a company's owners and admins, see [below](#managing-connections-over-http), or you use a command on the computer and with the user account that run the gateway. Both work on the same connections. A change counts from the next request on, without a restart.
 
 | Command | What it does |
 |---|---|
@@ -251,6 +251,23 @@ Company, app, key id and repos are part of the seal. If one of them is changed, 
 **What is removed.** The deleted or replaced token is overwritten with zeros in the file, and no side file stays behind. Copies elsewhere are not reached: backups, snapshots, and what a disk keeps of old blocks. So also delete the token on GitHub.
 
 **A disconnect during a request.** A request that is already running may still finish its calls to GitHub, for at most about 20 seconds. Its data is then thrown away, and the answer is `NOT_CONNECTED`.
+
+### Managing connections over HTTP
+
+| Request | Action in the pass | Body | Answer |
+|---|---|---|---|
+| `GET /connections/github` | `status` | | The state |
+| `PUT /connections/github` | `connect` | `token`, `repos`, `version` | The state and `previous`, the repos from before |
+| `PATCH /connections/github` | `repos` | `repos`, `version` | The same. The saved token stays |
+| `DELETE /connections/github` | `disconnect` | | The same, and `removed` |
+| `POST /connections/github/test` | `test` | | `{"results": [{"repo", "result"}]}` |
+
+The state is `{"status", "repos", "updatedAt", "version"}`, with the status `connected`, `not_connected` or `unreadable` (the token does not open with this key). No answer holds a token or a part of it.
+
+- **The pass** is a JWT like [the one for a question](#the-pass), but with the audience `mcp-gateway-connections`, and only `orgId` and one `action` besides the dates. It is valid for at most 60 seconds. Neither kind works in place of the other. The company comes only from the pass.
+- **`version`** is the one from the state the admin saw, or `null` for no connection. If it is not the current one, nothing is saved and the answer is 409 `CHANGED`. So a request that is sent twice does not connect twice either. A `disconnect` needs no version.
+- **The test** makes one small read for each repo: `works`, `no_access` (not found, or no right), `token_refused` or `unreachable` (also if GitHub asks to wait, or has not answered after 15 seconds). At most 5 tests a minute for each company.
+- At most 50 repos and 16 KB for each request. Errors are `{"error": {"code", "message", "retryable"}}` with 400 `INVALID_INPUT`, 404 `NOT_CONNECTED`, 409 `CHANGED`, 429 `RATE_LIMITED` or 500 `APP_ERROR`, and never repeat what was sent.
 
 ### The key
 
@@ -364,7 +381,7 @@ The saved scores are in [evals/results](evals/results): `old-search` is before, 
 
 ## Development
 
-The code is `server.py` (the five tools), `hosted.py` (hosted mode), `connections.py` (the companies' connections), `core.py` (search, checks, log, errors), `connectors/` (one file per app) and `catalog.json` (the setup list). [DEMO.md](DEMO.md) has a 60-90 second demo script.
+The code is `server.py` (the five tools), `hosted.py` (hosted mode), `connections.py` (the companies' connections), `manage.py` (their routes for the backend), `core.py` (search, checks, log, errors), `connectors/` (one file per app) and `catalog.json` (the setup list). [DEMO.md](DEMO.md) has a 60-90 second demo script.
 
 CI runs the tests on Python 3.11 and 3.14, with the exact versions in `requirements.lock`. After you change dependencies in `pyproject.toml`, refresh it:
 
